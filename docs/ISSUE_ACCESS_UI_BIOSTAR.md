@@ -11,7 +11,7 @@ Repository tujuan: bhsdrjt/it-dev
 - Pertahankan validasi password, konfirmasi perubahan akses, serta pesan hasil/error dalam modal.
 - Ganti istilah pengguna menjadi user pada tampilan terkait.
 - Hapus deskripsi dan label tambahan yang diminta pada manajemen akses, monitoring, equipment, coal calory, dan Activity log.
-- Susun navigasi: Monitoring transaksi, Equipment checks, Analisa transaksi, Timeline truck, Coal calory, Import Biostar, Manajemen akses, User Audit, Activity log.
+- Susun navigasi: Anomali transaksi, Equipment checks, Analisa transaksi, Timeline truck, Coal calory, Import Biostar, Manajemen akses, User Audit, Activity log.
 - Sertakan implementasi BioStar yang sudah ada: backend importer, permission, konfigurasi contoh, upload/preview/konfirmasi, riwayat, tes, PRD, dan referensi DDL.
 - Ganti tombol riwayat import dengan ikon history.
 

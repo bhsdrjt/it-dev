@@ -1,7 +1,5 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { mkdtemp, rm } = require('node:fs/promises');
-const { join } = require('node:path');
 const jwt = require('jsonwebtoken');
 const ping = require('ping');
 const axios = require('axios');
@@ -24,7 +22,6 @@ process.env.DB_DATABASE = 'test';
 process.env.DB_USER = 'test';
 process.env.DB_PASSWORD = 'test';
 const pc = { id: 'test-pc', apiName: 'WB Test', ipAPI: '192.0.2.10', locationIDs: [7, 8] };
-const tempRoot = process.env.TEMP ? join(process.env.TEMP, 'opencode') : process.cwd();
 
 test('input validation and case-insensitive response normalization', () => {
   assert.deepEqual(pcInput({ ...pc, locationIDs: [0, 7, 7] }).locationIDs, [0, 7]);
@@ -269,8 +266,6 @@ test('Release relation locks row, clears reference once, and rolls back uncertai
 });
 
 test('HTTP login, JWT protection, CRUD, lookup, read, upsert and friendly DB errors', async () => {
-  const dir = await mkdtemp(join(tempRoot, 'http-test-'));
-  process.env.APIS_FILE = join(dir, 'apis.json');
   validateEnvironment();
   const app = await createApp();
   const registry = app.get(PcRegistryService);
@@ -439,5 +434,5 @@ test('HTTP login, JWT protection, CRUD, lookup, read, upsert and friendly DB err
     assert.equal((await request('/apis')).status, 200);
     assert.equal((await request(`/apis/${id}`, 'DELETE')).status, 200);
     assert.deepEqual(await registry.list(), []);
-  } finally { await app.close(); await rm(dir, { recursive: true, force: true }); }
+  } finally { await app.close(); }
 });

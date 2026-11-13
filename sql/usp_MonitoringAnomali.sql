@@ -13,6 +13,10 @@
   Index disarankan (jalankan di SQL Server jika query berat):
     CREATE INDEX IX_tabCTFinalLoadingTonnage_Dumping ON dbo.tabCTFinalLoadingTonnage (CTFinalDumpingTonnageID, dtDeletedAt, dtLoaded);
     CREATE INDEX IX_tabCTFinalDumpingTonnage_ID ON dbo.tabCTFinalDumpingTonnage (CTFinalDumpingTonnageID, dtDeletedAt, dtLoaded, dtEmpty, CoalDeliveryNumber);
+    -- Periksa index yang sudah ada sebelum menambah index pencarian SK sebelumnya:
+    CREATE INDEX IX_tabCTFinalLoadingTonnage_EquipmentLoaded ON dbo.tabCTFinalLoadingTonnage
+      (EquipmentID, dtLoaded, CTFinalLoadingTonnageID) INCLUDE (dtEmpty, CoalDeliveryNumber, dtDeletedAt)
+      WHERE dtDeletedAt IS NULL;
 */
 CREATE OR ALTER PROCEDURE dbo.usp_MonitoringAnomali
   @Mulai    datetime,
@@ -195,6 +199,60 @@ BEGIN
       AND l.dtDeletedAt IS NULL
       AND d.dtDeletedAt IS NULL
       AND l.CoalDeliveryNumber <> d.CoalDeliveryNumber
+      AND l.dtLoaded >= @Mulai
+      AND l.dtLoaded <  @Selesai
+
+    /* 8. Waktu kosong dipakai ulang dari SK aktif tepat sebelumnya pada truck yang sama. */
+    UNION ALL
+    SELECT
+      'TIDAK_TIMBANG_KOSONG_KIRIM',
+      'warning',
+      'time',
+      'Tidak timbang kosong kirim',
+      CONCAT('Kirim #', l.CTFinalLoadingTonnageID, ' (', l.CoalDeliveryNumber,
+             ') truck ', l.strEquipmentName, ' (EquipmentID ', l.EquipmentID,
+             ') memiliki dtEmpty ', CONVERT(varchar(23), l.dtEmpty, 121),
+             ' yang sama dengan SK aktif sebelumnya #', prev.CTFinalLoadingTonnageID,
+             ' (', prev.CoalDeliveryNumber, '). Periksa bukti timbang kosong.'),
+      l.CoalDeliveryNumber, l.strEquipmentName, l.EquipmentID,
+      l.CTFinalLoadingTonnageID, l.CTFinalDumpingTonnageID, l.dtLoaded
+    FROM dbo.tabCTFinalLoadingTonnage AS l
+    CROSS APPLY (
+      SELECT TOP (1) p.CTFinalLoadingTonnageID, p.CoalDeliveryNumber, p.dtEmpty
+      FROM dbo.tabCTFinalLoadingTonnage AS p
+      WHERE p.EquipmentID = l.EquipmentID
+        AND p.dtDeletedAt IS NULL
+        AND (p.dtLoaded < l.dtLoaded
+          OR (p.dtLoaded = l.dtLoaded AND p.CTFinalLoadingTonnageID < l.CTFinalLoadingTonnageID))
+      -- Jangan filter periode/dtEmpty di sini: pilih SK sebelumnya dulu, baru bandingkan.
+      ORDER BY p.dtLoaded DESC, p.CTFinalLoadingTonnageID DESC
+    ) AS prev
+    WHERE l.dtDeletedAt IS NULL
+      AND l.EquipmentID IS NOT NULL
+      AND l.dtEmpty IS NOT NULL
+      AND l.dtEmpty = prev.dtEmpty
+      AND l.dtLoaded >= @Mulai
+      AND l.dtLoaded <  @Selesai
+    /* 9. Waktu muat Terima mendahului waktu muat Kirim pasangannya. */
+    UNION ALL
+    SELECT
+      'TIDAK_TIMBANG_MUAT_TERIMA',
+      'warning',
+      'time',
+      'Tidak timbang muat terima',
+      CONCAT('Terima #', d.CTFinalDumpingTonnageID, ' (', d.CoalDeliveryNumber,
+             ') memiliki dtLoaded ', CONVERT(varchar(23), d.dtLoaded, 121),
+             ' sebelum dtLoaded Kirim #', l.CTFinalLoadingTonnageID,
+             ' (', l.CoalDeliveryNumber, ') ', CONVERT(varchar(23), l.dtLoaded, 121),
+             '. Periksa pasangan transaksi dan bukti timbang muat Terima.'),
+      l.CoalDeliveryNumber, l.strEquipmentName, l.EquipmentID,
+      l.CTFinalLoadingTonnageID, l.CTFinalDumpingTonnageID, l.dtLoaded
+    FROM dbo.tabCTFinalLoadingTonnage AS l
+    JOIN dbo.tabCTFinalDumpingTonnage AS d
+      ON d.CTFinalDumpingTonnageID = l.CTFinalDumpingTonnageID
+    WHERE l.dtDeletedAt IS NULL
+      AND d.dtDeletedAt IS NULL
+      AND d.dtLoaded < l.dtLoaded
       AND l.dtLoaded >= @Mulai
       AND l.dtLoaded <  @Selesai
   )

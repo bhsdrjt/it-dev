@@ -129,6 +129,101 @@ export class ApiController {
   @Get('locations') locations() {
     return this.db.locations();
   }
+  @RequirePermissions('monitoring.view')
+  @Get('productivity/loading-cycle') loadingCycle(@Query('locationId') locationId: unknown, @Query('period') period: unknown = 'day', @Query('start') start?: unknown, @Query('end') end?: unknown, @Query('companyId') companyId?: unknown) {
+    if (!['day', 'shift1', 'shift2'].includes(period as string)) throw new BadRequestException('Periode harus day, shift1, atau shift2.');
+    const id = locationId === undefined ? null : queryInteger(locationId, 'LocationID');
+    if (id !== null && id <= 0) throw new BadRequestException('LocationID harus integer positif.');
+    const company = companyId === undefined ? undefined : queryInteger(companyId, 'CompanyID');
+    if (company === 0) throw new BadRequestException('CompanyID harus integer positif.');
+    const range = (value: unknown, name: string) => {
+      if (value === undefined) return undefined;
+      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) throw new BadRequestException('Waktu ' + name + ' tidak valid.');
+      const date = new Date(value);
+      if (!Number.isFinite(+date) || date.toISOString() !== value || date.getUTCFullYear() < 1753) throw new BadRequestException('Waktu ' + name + ' tidak valid.');
+      return date;
+    };
+    if (start === undefined && end === undefined) return this.db.loadingCycle(id, period as 'day' | 'shift1' | 'shift2', undefined, undefined, company);
+    const from = range(start, 'start'), to = range(end, 'end');
+    if (!from || !to || +to <= +from || +to - +from > 604800000) throw new BadRequestException('Awal dan akhir wajib diisi. Akhir harus setelah awal dan maksimal 7 hari.');
+    return this.db.loadingCycle(id, period as 'day' | 'shift1' | 'shift2', from, to, company);
+  }
+  @RequirePermissions('monitoring.view')
+  @Get('productivity/loading-records') loadingRecords(@Query('start') start: unknown, @Query('asOf') asOf: unknown, @Query('locationId') locationId: unknown, @Query('page') page: unknown, @Query('end') end: unknown, @Query('destination') destination?: unknown, @Query('arrivalStatus') arrivalStatus?: unknown, @Query('companyId') companyId?: unknown) {
+    const timestamp = (value: unknown) => {
+      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) throw new BadRequestException('Waktu hasil tidak valid. Hitung ulang dashboard.');
+      const date = new Date(value);
+      if (!Number.isFinite(+date) || date.toISOString() !== value || date.getUTCFullYear() < 1753) throw new BadRequestException('Waktu hasil tidak valid.');
+      return date;
+    };
+    const from = timestamp(start), until = timestamp(asOf), to = timestamp(end);
+    if (+to <= +from || +to - +from > 604800000) throw new BadRequestException('Akhir harus setelah awal dan rentang maksimal 7 hari.');
+    const id = locationId === undefined ? null : queryInteger(locationId, 'LocationID');
+    const currentPage = page === undefined ? 1 : queryInteger(page, 'page');
+    if ((id !== null && id <= 0) || currentPage < 1 || currentPage > 10000) throw new BadRequestException('LocationID atau halaman tidak valid.');
+    const company = companyId === undefined ? undefined : queryInteger(companyId, 'CompanyID');
+    if (company === 0) throw new BadRequestException('CompanyID harus integer positif.');
+    if (destination !== undefined) {
+      if (typeof destination !== 'string' || destination.length > 4000 || /[\u0000-\u001f\u007f]/.test(destination) || id === null) throw new BadRequestException('Tujuan harus berupa teks dan lokasi loading wajib dipilih.');
+    }
+    if (arrivalStatus !== undefined) {
+      if ((arrivalStatus !== 'arrived' && arrivalStatus !== 'pending') || id === null) throw new BadRequestException('Status harus arrived atau pending dan lokasi loading wajib dipilih.');
+      return this.db.loadingRecords(from, until, id, currentPage, to, destination as string | undefined, arrivalStatus, company);
+    }
+    if (destination !== undefined) return this.db.loadingRecords(from, until, id, currentPage, to, destination as string, undefined, company);
+    return this.db.loadingRecords(from, until, id, currentPage, to, undefined, undefined, company);
+  }
+  @RequirePermissions('monitoring.view')
+  @Post('productivity/running-trucks') runningTrucks(@Body() body: unknown) {
+    const { equipmentIds } = object(body);
+    if (!Array.isArray(equipmentIds) || !equipmentIds.length || equipmentIds.length > 1000
+      || equipmentIds.some(id => !Number.isSafeInteger(id) || id <= 0 || id > 2147483647)
+      || new Set(equipmentIds).size !== equipmentIds.length) throw new BadRequestException('equipmentIds wajib berisi 1–1000 EquipmentID unik berupa integer positif maksimal 2147483647.');
+    return this.db.runningTrucks(equipmentIds);
+  }
+  @RequirePermissions('monitoring.view')
+  @Get('productivity/slow-records') slowRecords(@Query('start') start: unknown, @Query('asOf') asOf: unknown, @Query('locationId') locationId: unknown, @Query('page') page: unknown, @Query('end') end: unknown, @Query('companyId') companyId?: unknown) {
+    const timestamp = (value: unknown) => {
+      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) throw new BadRequestException('Waktu hasil tidak valid. Hitung ulang dashboard.');
+      const date = new Date(value);
+      if (!Number.isFinite(+date) || date.toISOString() !== value || date.getUTCFullYear() < 1753) throw new BadRequestException('Waktu hasil tidak valid.');
+      return date;
+    };
+    const from = timestamp(start), until = timestamp(asOf), to = timestamp(end);
+    if (+to <= +from || +to - +from > 604800000) throw new BadRequestException('Akhir harus setelah awal dan rentang maksimal 7 hari.');
+    const id = locationId === undefined ? null : queryInteger(locationId, 'LocationID');
+    const currentPage = page === undefined ? 1 : queryInteger(page, 'page');
+    if ((id !== null && id <= 0) || currentPage < 1 || currentPage > 10000) throw new BadRequestException('LocationID atau halaman tidak valid.');
+    const company = companyId === undefined ? undefined : queryInteger(companyId, 'CompanyID');
+    if (company === 0) throw new BadRequestException('CompanyID harus integer positif.');
+    return this.db.slowRecords(from, until, id, currentPage, to, company);
+  }
+  @RequirePermissions('monitoring.view')
+  @Get('productivity/hauling-slow-records') haulingSlowRecords(@Query('start') start: unknown, @Query('asOf') asOf: unknown, @Query('locationId') locationId: unknown, @Query('page') page: unknown, @Query('end') end: unknown, @Query('destination') destination?: unknown, @Query('companyId') companyId?: unknown) {
+    const timestamp = (value: unknown) => {
+      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) throw new BadRequestException('Waktu hasil tidak valid. Hitung ulang dashboard.');
+      const date = new Date(value);
+      if (!Number.isFinite(+date) || date.toISOString() !== value || date.getUTCFullYear() < 1753) throw new BadRequestException('Waktu hasil tidak valid.');
+      return date;
+    };
+    const from = timestamp(start), until = timestamp(asOf), to = timestamp(end);
+    if (+to <= +from || +to - +from > 604800000) throw new BadRequestException('Akhir harus setelah awal dan rentang maksimal 7 hari.');
+    const id = locationId === undefined ? null : queryInteger(locationId, 'LocationID');
+    const currentPage = page === undefined ? 1 : queryInteger(page, 'page');
+    if ((id !== null && id <= 0) || currentPage < 1 || currentPage > 10000) throw new BadRequestException('LocationID atau halaman tidak valid.');
+    if (typeof destination !== 'string' || destination.length > 4000 || /[\u0000-\u001f\u007f]/.test(destination) || id === null) throw new BadRequestException('Tujuan harus berupa teks dan lokasi loading wajib dipilih.');
+    const company = companyId === undefined ? undefined : queryInteger(companyId, 'CompanyID');
+    if (company === 0) throw new BadRequestException('CompanyID harus integer positif.');
+    return this.db.haulingSlowRecords(from, until, id, currentPage, to, destination, company);
+  }
+  @RequirePermissions('monitoring.view')
+  @Get('productivity/companies') productivityCompanies() {
+    return this.db.productivityCompanies();
+  }
+  @RequirePermissions('monitoring.view')
+  @Get('productivity/locations') productivityLocations() {
+    return this.db.productivityLocations();
+  }
   @RequirePermissions('coal.view')
   @Get('coal-calories') coalCalories() {
     return this.db.coalCalories();

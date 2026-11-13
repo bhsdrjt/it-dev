@@ -96,6 +96,14 @@ for (const size of ['1280,720', '390,844']) test(`access forms remain reachable 
           createModal.querySelector('[aria-label="Tutup"]').click(); await tick();
           check(document.activeElement === add, 'create close restores focus');
           document.querySelector('#access-roles-tab').click(); await tick();
+          layout();
+          for (const row of page.querySelectorAll('.access-role-record .access-record-row')) {
+            const actions = [...row.querySelectorAll(':scope > button')];
+            check(actions.length === 1 && row.querySelectorAll(':scope > dialog').length === 1, 'role has one action and one modal');
+            const action = actions[0].getBoundingClientRect();
+            const identity = row.querySelector('.access-identity').getBoundingClientRect();
+            check(action.left >= identity.right, 'role action stays to the right without overlap');
+          }
           const addRole = page.querySelector('button[aria-label="Tambah role"]');
           check(addRole.textContent === '' && addRole.querySelector('svg') && addRole.title === 'Tambah role', 'add role is accessible plus icon');
           addRole.focus(); addRole.click(); await tick();
@@ -108,7 +116,9 @@ for (const size of ['1280,720', '390,844']) test(`access forms remain reachable 
           check(getComputedStyle(page.querySelector('.access-card')).backgroundColor === (theme === 'dark' ? 'rgb(26, 33, 41)' : 'rgb(255, 255, 255)'), 'card uses theme surface');
           for (const section of ['users', 'roles']) {
             document.querySelector('#access-' + section + '-tab').click(); await tick();
-            const trigger = page.querySelector('#access-' + section + ' .access-record-row > button');
+            const trigger = section === 'roles'
+              ? [...page.querySelectorAll('#access-roles .access-record-row > button')].find(node => node.getAttribute('aria-label').includes('Kelola role'))
+              : page.querySelector('#access-' + section + ' .access-record-row > button');
             check(trigger.textContent === '' && trigger.querySelector('svg') && trigger.title === trigger.getAttribute('aria-label'), 'icon action has tooltip and accessible name');
             trigger.focus(); trigger.click(); await tick();
             const modal = page.querySelector('.access-modal[open]');
@@ -121,6 +131,7 @@ for (const size of ['1280,720', '390,844']) test(`access forms remain reachable 
               check(modal.querySelector('input[name="isActive"]').checked, 'active state retained');
               check(modal.querySelector('input[name="roleIds"]').checked, 'role assignment retained');
             } else {
+              check(modal.querySelector('input[name="name"]').value === roles[0].name, 'role name shares the permission modal');
               check(modal.querySelector('input[name="permissionIds"]').checked, 'permission assignment retained');
               check(modal.querySelector('.access-modal-body').scrollHeight > modal.querySelector('.access-modal-body').clientHeight, 'long permissions scroll inside modal');
             }
@@ -164,11 +175,12 @@ for (const size of ['1280,720', '390,844']) test(`access forms remain reachable 
         check(form.querySelector('input[name="displayName"]').value === 'Edited name', 'reopening preserves draft');
         modal.querySelector('[aria-label="Tutup"]').click(); await tick();
         document.querySelector('#access-roles-tab').click(); await tick();
-        const roleTrigger = page.querySelector('#access-roles .access-record-row > button');
+        const roleTrigger = [...page.querySelectorAll('#access-roles .access-record-row > button')].find(node => node.getAttribute('aria-label').includes('Kelola role'));
         roleTrigger.focus(); roleTrigger.click(); await tick();
-        const roleModal = page.querySelector('.access-modal[open]');
+        const roleModal = [...page.querySelectorAll('.access-modal[open]')].find(modal => modal.querySelector('input[name="permissionIds"]'));
         roleModal.querySelector('input[value="2"]').click();
-        roleModal.querySelector('.access-form button').focus(); roleModal.querySelector('form').requestSubmit(); await tick();
+        const permissionForm = roleModal.querySelector('input[name="permissionIds"]').closest('form');
+        permissionForm.querySelector('button').focus(); permissionForm.requestSubmit(); await tick();
         roleModal.querySelector('.confirm-actions .primary').click(); await tick();
         check(writes.at(-1).path === '/auth/admin/roles/1/permissions' && writes.at(-1).body.permissionIds.join(',') === '1,2', 'permission modal saves selected IDs');
         roleModal.querySelector('[aria-label="Tutup"]').click(); await tick();

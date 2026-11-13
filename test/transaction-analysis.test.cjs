@@ -55,6 +55,60 @@ const next = { ...loading, CTFinalTonnageID: 11, RefDumpingTonnageID: 21, CoalDe
 const event = (trans, time, extra = {}) => ({ trans, strTruckCN: 'TR1', dtTimeCollected: at(time), CoalDeliveryNumber: null, ...extra });
 const events = [event('Kirim - Kosong', '10:00'), event('Net Reader', '10:30', { ReaderLocationName: 'MT01' }), event('Kirim - Muat', '11:00', { CoalDeliveryNumber: 'TARGET' }), event('Tol Gate', '11:20'), event('Tol Gate', '11:40'), event('Terima - Muat', '12:00'), event('Terima - Kosong', '12:30')];
 const codes = findings => findings.map(item => item.code);
+test('AH260170605: earlier receipt empty stays separate when dispatch empty is absent', () => {
+  const stamp = time => `2026-11-07T${time}Z`;
+  const kirim = { ...loading, CoalDeliveryNumber: 'AH260170605', dtEmpty: null, dtLoaded: stamp('11:06:05.867') };
+  const terima = { ...dumping, CoalDeliveryNumber: kirim.CoalDeliveryNumber, dtLoaded: stamp('13:22:12.713'), dtEmpty: stamp('13:49:55.447') };
+  const prior = Object.freeze({ ...event('Terima - Kosong', '09:00'), dtTimeCollected: stamp('09:10:06.893') });
+  const trip = [
+    ['Kirim - Muat', kirim.dtLoaded, kirim.CoalDeliveryNumber],
+    ['Tol Gate', stamp('11:30:15.667'), null],
+    ['Tol Gate', stamp('12:27:24.130'), null],
+    ['Terima - Muat', terima.dtLoaded, null],
+    ['Terima - Kosong', terima.dtEmpty, null],
+  ].map(([trans, dtTimeCollected, CoalDeliveryNumber]) => Object.freeze({ trans, dtTimeCollected, CoalDeliveryNumber, strTruckCN: 'TR1' }));
+  const mt = Object.freeze({ ...event('Net Reader', '10:00'), dtTimeCollected: stamp('10:30:00.000') });
+  for (const prefix of [[], [mt]]) {
+    const rows = [prior, ...prefix, ...trip];
+    for (const finals of [[], [kirim, terima]]) {
+      const groups = groupTruckActivities(Object.freeze([...rows].reverse()), finals);
+      assert.equal(groups.length, 2);
+      assert.deepEqual(groups[0].rows, [prior]);
+      assert.deepEqual(groups[0].sk, []);
+      assert.deepEqual(groups[1].rows, [...prefix, ...trip]);
+      assert.deepEqual(groups[1].sk, ['AH260170605']);
+      assert.equal(groups[1].start, null);
+      assert.equal(groups[1].end, finals.length ? Date.parse(terima.dtEmpty) : null);
+      assert.ok(!groups[1].notes.some(note => /Tahap berulang|Urutan tahap terbalik|lebih dari sekali/.test(note)));
+      assert.deepEqual(groups.flatMap(group => group.rows), rows);
+    }
+  }
+});
+
+test('AB260692122 and AB260692264 stay separate after receipt without a new empty dispatch', () => {
+  const stamp = time => `2026-11-04T${time}Z`;
+  const make = (trans, time, sk = null) => Object.freeze({ trans, dtTimeCollected: stamp(time), CoalDeliveryNumber: sk, strTruckCN: 'TR1' });
+  const first = [make('Kirim - Kosong', '09:13:09.320'), make('Kirim - Muat', '09:27:54.097', 'AB260692122'), make('Tol Gate', '09:44:44.963'), make('Terima - Muat', '09:52:47.443'), make('Terima - Kosong', '10:04:07.753')];
+  const second = [make('Kirim - Muat', '11:07:15.627', 'AB260692264'), make('Tol Gate', '11:23:04.690'), make('Terima - Muat', '11:31:31.073'), make('Terima - Kosong', '11:40:00.000')];
+  const a = { ...loading, CoalDeliveryNumber: 'AB260692122', dtEmpty: first[0].dtTimeCollected, dtLoaded: first[1].dtTimeCollected, RefDumpingTonnageID: null };
+  const b = { ...a, CTFinalTonnageID: 11, CoalDeliveryNumber: 'AB260692264', dtLoaded: second[0].dtTimeCollected };
+  for (const finals of [[], [a, b], [b]]) {
+    for (const prefix of [[], [make('Net Reader', '10:50:00.000')]]) {
+      const rows = [...first, ...prefix, ...second];
+      const groups = groupTruckActivities(Object.freeze([...rows].reverse()), finals);
+      assert.equal(groups.length, 2);
+      assert.deepEqual(groups[0].rows, first);
+      assert.deepEqual(groups[0].sk, ['AB260692122']);
+      assert.deepEqual(groups[1].rows, [...prefix, ...second]);
+      assert.deepEqual(groups[1].sk, ['AB260692264']);
+      assert.equal(groups[1].start, null);
+      assert.ok(groups.every(group => group.end === null));
+      assert.ok(groups.every(group => !group.notes.some(note => /Lebih dari satu SK|Tahap berulang|Urutan tahap terbalik/.test(note))));
+      assert.deepEqual(groups.flatMap(group => group.rows), rows);
+    }
+  }
+});
+
 test('New Assignment stays visible without changing stages, trip boundaries or pairing', () => {
   const assignment = Object.freeze(event('New Assignment', '11:30', { LoadingLocationName: 'PIT A', DumpingLocationName: 'PORT B', ReaderLocationName: null }));
   const baseline = analyzeTransactions([loading, dumping], events, 'TARGET');

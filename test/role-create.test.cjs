@@ -100,6 +100,11 @@ function database(t, { insertError, auditError, commitError, admins = true } = {
       pending.push({ kind: 'role', id: 42, name: params.name });
       return { recordset: [{ id: 42 }] };
     }
+    if (statement.startsWith('UPDATE dbo.AuthRoles')) {
+      events.push('update');
+      if (insertError) throw insertError;
+      return { rowsAffected: [1] };
+    }
     if (statement.startsWith('SELECT TOP(1)')) {
       events.push('admins');
       return { recordset: admins ? [{ Id: 7 }] : [] };
@@ -164,3 +169,46 @@ for (const failure of ['insertError', 'auditError', 'commitError', 'admins']) {
     if (failure === 'admins' || failure === 'insertError') assert.ok(!fixture.events.includes('audit'));
   });
 }
+
+test('PUT /auth/admin/roles/:id validates name and inherits access.manage + JwtGuard', async t => {
+  const handler = AccessController.prototype.updateRole;
+  assert.equal(Reflect.getMetadata(PATH_METADATA, handler), 'roles/:id');
+  assert.equal(Reflect.getMetadata(METHOD_METADATA, handler), RequestMethod.PUT);
+  assert.equal(Reflect.hasOwnMetadata(PERMISSIONS_METADATA, handler), false);
+  const controller = new AccessController({ updateRole: async (...args) => ({ ok: true, args }) });
+  const request = { auth: { id: 7 } };
+  for (const body of [undefined, null, false, [], {}, { name: null }, { name: 1 }, { name: true }, { name: {} }, { name: [] }, { name: '' }, { name: '   ' }, { name: 'x'.repeat(101) }]) {
+    assert.throws(() => controller.updateRole(request, '1', body), status(400));
+  }
+  for (const code of [...Array.from({ length: 32 }, (_, i) => i), ...Array.from({ length: 33 }, (_, i) => i + 127)]) {
+    const control = String.fromCharCode(code);
+    for (const name of [`${control}role`, `ro${control}le`, `role${control}`]) assert.throws(() => controller.updateRole(request, '1', { name }), status(400));
+  }
+  for (const name of ['x', 'x'.repeat(100), ' Tim Operasi ', "O'Brien", '审核员', ' '.repeat(200) + 'role' + ' '.repeat(200)]) {
+    assert.deepEqual(await controller.updateRole(request, '5', { name }), { ok: true, args: [7, 5, name.trim()] });
+  }
+});
+
+test('role rename binds NVARCHAR(100), updates only Name, commits audit atomically and rolls back on duplicate', async t => {
+  const fixture = database(t);
+  const db = fixture.db;
+  const result = await db.updateRole(7, 5, "operator'); DELETE dbo.AuthUsers;--");
+  assert.deepEqual(result, { ok: true });
+  assert.deepEqual(fixture.events, ['begin', 'update', 'admins', 'audit', 'commit']);
+  assert.equal(fixture.queries.length, 3);
+  const update = fixture.queries[0];
+  assert.equal(update.statement, 'UPDATE dbo.AuthRoles SET Name=@name WHERE Id=@id');
+  assert.deepEqual(update.params, { id: 5, name: "operator'); DELETE dbo.AuthUsers;--" });
+  assert.equal(update.parameters.name.type, sql.NVarChar);
+  assert.equal(update.parameters.name.length, 100);
+  assert.equal(update.parameters.id.type, sql.Int);
+  for (const query of fixture.queries) assert.ok(!query.statement.includes("operator'); DELETE"));
+  assert.deepEqual(fixture.committed, [{ kind: 'audit', actor: 7, action: 'role.update', target: '5' }]);
+
+  const duplicate = new sql.RequestError('sensitive constraint details', 'EREQUEST');
+  duplicate.number = 2601;
+  const fixture2 = database(t, { insertError: duplicate });
+  await assert.rejects(fixture2.db.updateRole(7, 5, 'existing'), error => error.getStatus() === 409 && error.message === 'Nama role sudah digunakan.');
+  assert.deepEqual(fixture2.events, ['begin', 'update', 'rollback']);
+  assert.deepEqual(fixture2.committed, []);
+});

@@ -126,7 +126,7 @@ export class AuthDbService implements OnModuleDestroy, OnModuleInit {
       return result;
     } catch (error) {
       await tx.rollback().catch(() => undefined);
-      if (error instanceof sql.RequestError && (error.number === 2601 || error.number === 2627)) throw new ConflictException(action === 'role.create' ? 'Nama role sudah digunakan.' : 'Username sudah digunakan.');
+      if (error instanceof sql.RequestError && (error.number === 2601 || error.number === 2627)) throw new ConflictException(action === 'role.create' || action === 'role.update' ? 'Nama role sudah digunakan.' : action === 'user.create' ? 'Username sudah digunakan.' : 'Username sudah digunakan.');
       if (error instanceof sql.RequestError && error.number === 547) throw new BadRequestException('User, role, atau permission tidak valid.');
       unavailable(error);
     }
@@ -167,6 +167,14 @@ export class AuthDbService implements OnModuleDestroy, OnModuleInit {
     for (const value of ids) await new sql.Request(tx).input('id', sql.Int, id).input('value', sql.Int, value).query(`INSERT dbo.${table}(${owner},${member}) VALUES(@id,@value)`);
     if (kind === 'user') await new sql.Request(tx).input('id', sql.Int, id).query('UPDATE dbo.AuthUsers SET TokenVersion=TokenVersion+1 WHERE Id=@id');
     else await new sql.Request(tx).input('id', sql.Int, id).query('UPDATE dbo.AuthUsers SET TokenVersion=TokenVersion+1 WHERE Id IN (SELECT UserId FROM dbo.AuthUserRoles WHERE RoleId=@id)');
+  }
+  async updateRole(actor: number, id: number, name: string) {
+    return this.mutate(actor, 'role.update', String(id), async tx => {
+      const result = await new sql.Request(tx).input('id', sql.Int, id).input('name', sql.NVarChar(100), name)
+        .query('UPDATE dbo.AuthRoles SET Name=@name WHERE Id=@id');
+      if (!result.rowsAffected[0]) throw new NotFoundException('Role tidak ditemukan.');
+      return { ok: true };
+    });
   }
   async assignments(actor: number, kind: 'user' | 'role', id: number, ids: number[]) {
     return this.mutate(actor, `${kind}.assign`, String(id), async tx => { await this.assign(tx, kind, id, ids); return { ok: true }; });

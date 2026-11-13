@@ -20,6 +20,8 @@ for (const reduced of [false, true]) test(`menu animation reduced-motion=${reduc
       let data = [];
       if (path === '/auth/me') data = { username: 'fixture', roles: ['admin'], permissions: ['equipment.view', 'coal.view', 'transactions.view', 'monitoring.view', 'timeline.view', 'activity.view', 'access.manage'] };
       else if (path.startsWith('/anomalies?')) data = { anomalies: [], queries: [] };
+      else if (path === '/productivity/companies') data = [];
+      else if (path === '/productivity/loading-cycle?period=day') data = { rows: [], totalCount: 0, validCount: 0, averageMinutes: null, locationId: null, start: '2026-11-13T06:00:00', end: '2026-11-14T06:00:00', asOf: '2026-11-13T12:00:00' };
       else if (path === '/auth/admin/users') data = { users: [], userRoles: [] };
       else if (path === '/auth/admin/roles') data = { roles: [], permissions: [], rolePermissions: [] };
       else if (path.startsWith('/auth/admin/audit?')) data = { rows: [], offset: 0, limit: 50, hasMore: false };
@@ -30,8 +32,13 @@ for (const reduced of [false, true]) test(`menu animation reduced-motion=${reduc
       await tick();
       check(matchMedia('(prefers-reduced-motion: reduce)').matches === ${reduced}, 'motion preference');
       const sidebar = document.querySelector('.sidebar');
-      const buttons = [...sidebar.querySelectorAll('nav button')].filter(n => !n.hidden);
-      check(buttons.length === 8, 'all eight menus');
+      for (const toggle of sidebar.querySelectorAll('.sidebar-group-toggle[aria-expanded="false"]')) toggle.click();
+      await tick();
+      const buttons = [...sidebar.querySelectorAll('nav button:not(.sidebar-group-toggle)')].filter(n => n.checkVisibility());
+      check(buttons.map(n => n.textContent.trim()).join('|') === 'Anomali transaksi|Durasi Angkut|Analisa transaksi|Timeline truck|Equipment checks|Coal calory|Manajemen akses|User Audit|Activity log', 'all nine page menus, excluding group toggles');
+      const activeIndex = buttons.findIndex(n => n.getAttribute('aria-current') === 'page');
+      check(activeIndex >= 0, 'active page exists');
+      buttons.push(...buttons.splice(activeIndex, 1));
       const roots = new Map();
       const animations = new Map();
       const inspect = button => {
@@ -66,7 +73,7 @@ for (const reduced of [false, true]) test(`menu animation reduced-motion=${reduc
         const before = calls.length;
         button.click(); await tick();
         const root = inspect(button);
-        if (!root.matches('.access-page, .audit-page')) {
+        if (!root.matches('.access-page, .audit-page, .productivity-page')) {
           check(root === roots.get(button), 'visited root retained');
           check(calls.length === before, 'visited page does not reload');
         }

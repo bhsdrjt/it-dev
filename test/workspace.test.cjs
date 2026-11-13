@@ -794,8 +794,8 @@ for (const size of ['1280,720', '1440,900', '390,844']) test(`workspace ${size}:
         check(history.querySelectorAll('.transaction-timeline li').length === 1 && history.querySelector('.transaction-timeline').textContent.includes('PAGE-101'), 'last history page retains remaining rows');
         check(history.querySelector('.trip-heading').textContent.includes('Ritase 101'), 'last trip number retained');
         check(document.documentElement.scrollWidth <= innerWidth, 'truck history fits narrow viewport');
-        button('Monitoring transaksi').click(); await tick();
-        check(!document.querySelector('.anomaly-view').hidden && document.querySelector('.sidebar [aria-current="page"]').textContent.includes('Monitoring transaksi'), 'anomaly dashboard opens from sidebar');
+        button('Anomali transaksi').click(); await tick();
+        check(!document.querySelector('.anomaly-view').hidden && document.querySelector('.sidebar [aria-current="page"]').textContent.includes('Anomali transaksi'), 'anomaly dashboard opens from sidebar');
         check(calls.some(row => row.path.startsWith('/anomalies?start=')), 'anomaly dashboard loads findings from endpoint');
         check(document.querySelectorAll('.anomaly-table tbody tr').length === 2, 'anomaly table renders endpoint findings');
         check(document.querySelector('.anomaly-kpi.critical dd').textContent === '1' && document.querySelector('.anomaly-kpi.warning dd').textContent === '1', 'anomaly summary shows actual counts without zero padding');
@@ -825,26 +825,26 @@ for (const size of ['1280,720', '1440,900', '390,844']) test(`workspace ${size}:
         routeDialog.querySelector('.anomaly-route-transaction').click(); await tick();
         check(!document.querySelector('.transactions-page').hidden && document.querySelector('#coal-delivery-number').value === 'AB260029085' && !document.querySelector('.anomaly-route-modal[open]'), 'anomaly action deep-links SK into transaction analysis');
         check(timelineReads() === beforeDeepLink + 1 && document.querySelector('.transaction-summary').textContent.includes('AB260029085'), 'monitoring link automatically loads target once');
-        button('Monitoring transaksi').click(); await tick();
+        button('Anomali transaksi').click(); await tick();
         const sameCdnAction = [...document.querySelectorAll('.anomaly-table .anomaly-open')].find(btn => btn.closest('tr').textContent.includes('AB260029085'));
         sameCdnAction.click(); await tick();
         document.querySelector('.anomaly-route-transaction').click(); await tick();
         check(timelineReads() === beforeDeepLink + 2 && document.querySelector('.transaction-summary').textContent.includes('AB260029085'), 'reopening same SK reloads automatically');
-        button('Monitoring transaksi').click(); await tick();
+        button('Anomali transaksi').click(); await tick();
         sameCdnAction.click(); await tick();
         holdTimeline = true;
         document.querySelector('.anomaly-route-transaction').click(); await tick();
         check(document.querySelector('.transaction-workspace [aria-busy="true"]'), 'automatic search shows loading');
-        button('Monitoring transaksi').click(); await tick();
+        button('Anomali transaksi').click(); await tick();
         [...document.querySelectorAll('.anomaly-table .anomaly-open')].find(btn => btn.closest('tr').textContent.includes('AB260029195')).click(); await tick();
         document.querySelector('.anomaly-route-transaction').click(); await tick();
         check(timelineReads() === beforeDeepLink + 4 && document.querySelector('.transaction-summary').textContent.includes('AB260029195'), 'new monitoring target replaces pending search');
         releaseTimeline(); await tick();
         check(document.querySelector('.transaction-summary').textContent.includes('AB260029195'), 'late old response cannot overwrite newest result');
-        button('Monitoring transaksi').click(); await tick();
+        button('Anomali transaksi').click(); await tick();
         button('Analisa transaksi').click(); await tick();
         check(timelineReads() === beforeDeepLink + 4, 'sidebar return does not trigger automatic search');
-        button('Monitoring transaksi').click(); await tick();
+        button('Anomali transaksi').click(); await tick();
         const anomalyAction2 = [...document.querySelectorAll('.anomaly-table .anomaly-open')].find(btn => btn.closest('tr').textContent.includes('AB260029085'));
         anomalyAction2.click(); await tick();
         const historyReads = () => calls.filter(call => call.path.startsWith('/transactions/truck-history?'));
@@ -859,22 +859,22 @@ for (const size of ['1280,720', '1440,900', '390,844']) test(`workspace ${size}:
         const endSelect = document.querySelectorAll('#history-end-time select');
         check(startSelect[0].value === '06' && startSelect[1].value === '01' && endSelect[0].value === '14' && endSelect[1].value === '01', 'timeline window is 3 hours before and 5 hours after finding time');
         check(document.querySelector('.anomaly-target-note').textContent.includes('AB260029085') && !document.querySelector('.anomaly-route-modal[open]'), 'timeline keeps anomaly context and closes chooser');
-        button('Monitoring transaksi').click(); await tick();
+        button('Anomali transaksi').click(); await tick();
         anomalyAction2.click(); await tick();
         document.querySelector('.anomaly-route-timeline').click(); await tick();
         check(historyReads().length === beforeHistoryLink + 2, 'same truck target reloads on repeated monitoring click');
-        button('Monitoring transaksi').click(); await tick();
+        button('Anomali transaksi').click(); await tick();
         anomalyAction2.click(); await tick();
         holdHistory = true;
         document.querySelector('.anomaly-route-timeline').click(); await tick();
         check(document.querySelector('.truck-history [aria-busy="true"]'), 'automatic truck search shows loading');
-        button('Monitoring transaksi').click(); await tick();
+        button('Anomali transaksi').click(); await tick();
         [...document.querySelectorAll('.anomaly-table .anomaly-open')].find(btn => btn.closest('tr').textContent.includes('AB260029195')).click(); await tick();
         document.querySelector('.anomaly-route-timeline').click(); await tick();
         check(historyReads().length === beforeHistoryLink + 4 && document.querySelector('.truck-history .transaction-summary').textContent.includes('#461'), 'new truck target replaces pending request');
         releaseHistory(); await tick();
         check(document.querySelector('.truck-history .transaction-summary').textContent.includes('#461'), 'stale truck response ignored');
-        button('Monitoring transaksi').click(); await tick();
+        button('Anomali transaksi').click(); await tick();
         button('Timeline truck').click(); await tick();
         check(historyReads().length === beforeHistoryLink + 4, 'sidebar return does not automatically reload truck history');
         button('Equipment checks').click(); await tick();
@@ -911,7 +911,7 @@ for (const size of ['1280,720', '1440,900', '390,844']) test(`workspace ${size}:
         button('Coal calory').click(); await tick();
         check(calls.length === beforeCoal + 1 && calls.at(-1).path === '/coal-calories', 'first coal opening loads only coal data');
         const afterCoal = calls.length;
-        for (const menu of ['Equipment checks', 'Analisa transaksi', 'Timeline truck', 'Monitoring transaksi', 'Activity log', 'Coal calory']) {
+        for (const menu of ['Equipment checks', 'Analisa transaksi', 'Timeline truck', 'Anomali transaksi', 'Activity log', 'Coal calory']) {
           button(menu).click(); await tick();
         }
         check(calls.length === afterCoal, 'revisiting menus preserves mounted state without repeated or hidden fetches');

@@ -98,6 +98,52 @@ Migrasi tidak dijalankan otomatis saat startup dan memerlukan izin DBA untuk pen
 
 Database berbeda tidak mengisolasi resource atau downtime instance. Script setup belum otomatis dijalankan oleh aplikasi.
 
+## Stored procedure durasi angkut
+
+Kolom **Truck Running** memakai `COUNT(DISTINCT EquipmentID)` dari SK Kirim aktif pada periode dan company terpilih: per lokasi di Loading time, per rute asal–tujuan di Hauling time. EquipmentID berulang dihitung sekali dalam kelompoknya; NULL tidak dihitung, nama sama tidak menggabungkan ID berbeda. Summary menyimpan ID per front dalam `equipmentIdsJson` (JSON array angka), serta per tujuan dalam `destinationsJson[].equipmentIds` (array angka, bukan string JSON). Backend mengembalikan `rows[].equipmentIds: number[]` dan `rows[].destinations[].equipmentIds: number[]`; array kosong adalah `[]`. Deploy ulang `sql/hauling-productivity.sql` sebelum backend baru.
+
+`POST /productivity/running-trucks` memerlukan `monitoring.view`, body `{ equipmentIds: number[] }` dari kelompok hasil Summary yang diklik. Wajib 1–1000 ID unik per request, integer positif maksimal 2147483647; duplikat/string/null ditolak HTTP 400. UI membagi daftar lebih besar menjadi chunk maksimal 1000 ID; JSON body ringkas tetap di bawah batas server 32kb. Tidak menerima filter waktu/lokasi/rute/company atau pagination. Respons `{ rows: { EquipmentID: number, strEquipmentName: string | null, companyName: string | null }[] }`, diurutkan nama lalu ID. Query inline parameterized (pengecualian khusus lookup kecil) memakai satu parameter SQL `xml` berisi ID numerik tervalidasi dalam `<ids><id>...</id></ids>`, `.nodes('/ids/id')` dan `.value('.', 'int')`, `tabEquipment` dan `LEFT JOIN tabCompany ON tabCompany.CompanyID = tabEquipment.CompanyID`. Nama master `strTruckCN` diberi alias `strEquipmentName`; `strCompany` diberi alias `companyName`. Kolom dan join diverifikasi read-only lewat metadata DB dan definisi `usp_SalinMuatanKeTerimaAda`; tidak ada constraint FK deklaratif. ID yang sudah tidak ada di master tidak menghasilkan baris; company hilang menghasilkan NULL. Master tidak difilter `dtDeletedAt`, nama NULL/kosong dipertahankan. ID tetap mengikuti Summary; nama/company mengikuti master saat klik, bukan transaksi terbaru. GET lama dan pemanggilan SP RunningTrucks dihapus.
+
+Backend durasi angkut menyediakan lima SP melalui `request.execute()`; SQL agregasi/detail berada di `sql/hauling-productivity.sql`. Lookup running-trucks memakai query inline parameterized dan dropdown company memakai SELECT statis langsung, bukan fallback agregasi. Memerlukan SQL Server 2016 SP1 atau lebih baru untuk script SP; lookup XML mendukung compatibility level `100` tanpa `OPENJSON` atau perubahan konfigurasi DB. Driver mengirim `sql.Xml` sebagai `nvarchar`, sehingga query melakukan `CAST(@equipmentIds AS xml)` sebelum `.nodes()`. Lookup satu ID master yang ada berhasil diverifikasi read-only pada 2026-11-11. User runtime memerlukan izin SELECT pada `tabEquipment` dan `tabCompany`. Dropdown memanggil `GET /productivity/companies` terpisah dari Summary: backend membaca langsung `CompanyID, strCompany AS companyName` dari `tabCompany WHERE dtDeletedAt IS NULL`, diurutkan `strCompany, CompanyID`. SP `usp_HaulingProductivityCompanies` tidak dipanggil lagi; SP lama di DB tidak dihapus otomatis. Daftar tetap tersedia saat hasil dashboard kosong/gagal; kegagalan daftar menampilkan tombol muat ulang.
+
+1. Sebelum menjalankan backend baru, DBA menjalankan seluruh `sql/hauling-productivity.sql` melalui SSMS/sqlcmd pada database yang ditunjuk `DB_DATABASE`, bukan database autentikasi `ITMonitor`.
+2. Berikan `GRANT EXECUTE` per SP kepada user `DB_USER`. Contoh grant ada di awal script; ganti `[runtime_user]` dengan user database yang benar. Jangan mencabut izin tabel yang masih dipakai menu lain.
+3. Uji dengan akun runtime: jalankan Summary untuk `day`, `shift1`, dan `shift2`; gunakan `start`, `end`, `asOf` hasil Summary untuk seluruh SP detail. Pastikan izin, hasil, dan waktu eksekusi sesuai sebelum menjalankan backend baru.
+
+| SP | Fungsi |
+| --- | --- |
+| `dbo.usp_HaulingProductivitySummary` | Periode DB, rata-rata per front, jumlah SK/status, tonase, dan tujuan |
+| `dbo.usp_HaulingProductivityLoadingRecords` | Detail SK aktif, pagination 25 SK, filter tujuan opsional |
+| `dbo.usp_HaulingProductivitySlowRecords` | Detail SK di atas rata-rata lokasi masing-masing |
+| `dbo.usp_HaulingProductivityHaulingSlowRecords` | Detail SK yang hauling time-nya di atas rata-rata rute asal–tujuan |
+| `dbo.usp_HaulingProductivityLocations` | Lokasi aktif tipe 5/6 |
+
+Klik tujuan membuka SK sesuai lokasi loading, tujuan, dan periode hasil dashboard. Parameter SP `@destination = NULL` berarti semua tujuan; string kosong berarti tujuan belum diisi (NULL/kosong/spasi). Filter tujuan memerlukan `@locationId`. Klik jumlah SK sampai/belum sampai membuka detail berdasarkan lokasi, periode, dan `CTFinalDumpingTonnageID`. Parameter `@arrivalStatus` menerima `arrived` (terisi), `pending` (NULL), atau NULL (semua); filter status memerlukan `@locationId`. Jumlah nol menonaktifkan tombol. Klik jumlah SK di atas avg hauling time membuka detail rute; rata-rata pembanding dan daftar memakai filter `@locationId` + `@destination` yang wajib. Filter **company** memakai `@companyId` = `tabCompany.CompanyID` truck pembawa (dicocokkan ke `tabCTFinalLoadingTonnage.ContractorCompanyID`); `NULL` berarti semua company dan filter ini ikut ke Summary serta ketiga SP detail. Pilihan dropdown berasal dari `tabCompany` aktif, bukan dari tabel transaksi. Deploy ulang `sql/hauling-productivity.sql` sebelum memakai backend dengan filter tujuan/status/company.
+
+```sql
+EXEC dbo.usp_HaulingProductivitySummary @period = 'day', @locationId = NULL;
+EXEC dbo.usp_HaulingProductivitySummary @period = 'day', @companyId = 7;
+EXEC dbo.usp_HaulingProductivityLocations;
+```
+
+Script tidak dijalankan otomatis dan tidak mengubah data transaksi. `asOf` membatasi `dtLoaded`, bukan snapshot historis status atau tonase. Tes lokal memeriksa kontrak SQL dan pemanggilan SP dengan mock; eksekusi SQL Server riil tetap perlu diverifikasi saat deployment.
+
+### Pemeriksaan performa durasi angkut
+
+Versi optimasi menyimpan data periode sekali ke `#base`/`#valid`, dengan clustered index lokasi. Agregasi berikutnya membaca tabel sementara, bukan mengulang ekspresi sumber. `OPTION (RECOMPILE)` pada pembacaan sumber menyesuaikan plan dengan periode/lokasi saat itu. Ada biaya tempdb dan kompilasi; peningkatan waktu harus diukur, bukan diasumsikan. Jalankan ulang `sql/hauling-productivity.sql` untuk memperbarui SP; build aplikasi saja tidak memperbarui DB.
+
+Di SSMS, aktifkan **Include Actual Execution Plan**, lalu ukur sebelum/sesudah pada periode dan beban sebanding:
+
+```sql
+SET STATISTICS IO ON;
+SET STATISTICS TIME ON;
+EXEC dbo.usp_HaulingProductivitySummary @period = 'day', @locationId = NULL;
+SET STATISTICS TIME OFF;
+SET STATISTICS IO OFF;
+```
+
+Jika tabel sumber masih full scan, DBA perlu memeriksa index yang sudah ada. Kandidat untuk ringkasan semua front: filtered index dengan key `(dtLoaded, LoadingLocationID)`, filter `dtDeletedAt IS NULL`, dan INCLUDE `(dtDeletedAt, dtEmpty, CTFinalDumpingTonnageID, FLfinalTonnage, strDumpingLocationName)`. Periksa tipe kolom, ukuran index, plan, dan dampak penulisan sebelum membuatnya; jangan membuat index duplikat. Index permanen tidak ditambahkan otomatis. Jika waktu tunggu dominan, periksa blocking dan beban tempdb, bukan menambahkan `NOLOCK` atau menaikkan timeout.
+
 ## Keamanan deployment
 
 - Gunakan HTTPS pada reverse proxy untuk akses browser. HTTP biasa tidak melindungi password maupun token dari penyadapan jaringan.
@@ -125,7 +171,7 @@ Variabel PRD tersedia di `.env.example`. Tambahan koneksi SQL Server:
 3. Jalankan `npm run build`, lalu impor eksplisit:
 
    ```powershell
-   node --env-file-if-exists=.env sql/import-api-registry.cjs data/apis.json
+   node --env-file-if-exists=.env sql/import-api-registry.cjs C:\path\registry.json
    ```
 
 4. Periksa hasil impor lalu jalankan backend baru. File sumber tidak diubah. Tidak ada impor saat startup atau fallback JSON ketika SQL gagal (HTTP 503).
@@ -171,12 +217,15 @@ Kelola daftar PC target dan kirim konfigurasi equipment check (`isGenerateCDN`).
 - Atur Generate SK, lalu kirim konfigurasi dengan `locationID: 0`.
 - Setelah timeout pengiriman, muat ulang data PC sebelum mencoba kembali.
 
-### Monitoring transaksi
+### Anomali transaksi
 
 Dasbor ringkasan temuan transaksi lintas SK dan truck.
 - Filter rentang waktu (24 jam / 7 hari / bulan berjalan), truck, CoalDeliveryNumber, tingkat keparahan (kritis/warning), dan kategori (pasangan/lokasi/waktu).
 - Kartu ringkasan, tren anomali per hari, kode temuan tersering, daftar temuan, dan truck paling terdampak.
 - Setiap temuan bisa dibuka ke Analisa transaksi atau Timeline truck untuk verifikasi.
+- `TIDAK_TIMBANG_MUAT_TERIMA` (warning, waktu): `dtLoaded` Terima lebih kecil dari `dtLoaded` Kirim pasangannya melalui `CTFinalDumpingTonnageID`. Kedua transaksi harus aktif; periode mengikuti `dtLoaded` Kirim. Waktu sama atau NULL tidak ditandai. Detail menyertakan kedua SK dan waktu muat. Ini indikasi untuk verifikasi pasangan dan bukti timbang muat Terima, bukan kepastian tidak menimbang.
+- `TIDAK_TIMBANG_KOSONG_KIRIM` (warning, waktu): SK Kirim aktif memiliki `dtEmpty` non-NULL yang sama persis dengan SK aktif tepat sebelumnya pada `EquipmentID` yang sama. Urutan memakai `dtLoaded`, lalu `CTFinalLoadingTonnageID`; pembanding boleh di luar periode monitoring. Detail menyertakan kedua SK dan waktu kosong. Ini indikasi untuk verifikasi bukti timbang, bukan kepastian tidak menimbang.
+- Deploy ulang `sql/usp_MonitoringAnomali.sql` untuk mengaktifkan kode baru. Index pencarian SK sebelumnya hanya rekomendasi dalam komentar; periksa index dan execution plan sebelum menambahkannya. Tes kontrak lokal: `node --test test/monitoring-empty-time.test.cjs`.
 - **Status pratinjau:** tampilan masih berbentuk contoh dan belum terhubung ke database penuh. Gunakan untuk melihat bentuk tampilan, belum untuk pengambilan keputusan.
 
 ### Analisa transaksi

@@ -41,10 +41,9 @@ IT Dev Ops adalah aplikasi web internal untuk tim IT Dev Ops mengelola dan mengi
 
 **F2 — Manajemen PC Target (Registry)**
 - CRUD PC target: `apiName`, `ipAPI`, `locationIDs[]` (satu PC boleh melayani >1 lokasi).
-- Penyimpanan di file JSON (`data/apis.json`, bisa diubah via env `APIS_FILE`).
-- Tulis atomik (file sementara lalu rename), serialisasi antar-write.
+- Penyimpanan di SQL Server `ITMonitor` (`dbo.ApiTargets`); data lama diimpor sekali via `sql/import-api-registry.cjs`.
+- Mutasi dalam transaksi `SERIALIZABLE` + lock tabel; tidak ada fallback file JSON.
 - Validasi: nama & IP wajib, pola IP, LocationID harus berupa integer ≥ 0 dan terdaftar di `tabLocation` (`locationTypeID = 7`).
-- BOM UTF-8 ditangani saat pembacaan file.
 
 **F3 — Monitoring Status PC**
 - Ping paralel seluruh PC: ICMP lebih dulu, fallback TCP port 80 bila ICMP diblokir firewall.
@@ -89,7 +88,6 @@ IT Dev Ops adalah aplikasi web internal untuk tim IT Dev Ops mengelola dan mengi
 ### 4.2 Di luar cakupan (Non-goal)
 - Multi-user/role management (saat ini satu akun bersama).
 - Penyimpanan riwayat perubahan (audit trail) di database.
-- Manajemen konfigurasi PC target via database (masih file JSON).
 - Notifikasi/email alert PC offline.
 - Mobile app / responsive penuh untuk layar kecil.
 
@@ -102,7 +100,7 @@ IT Dev Ops adalah aplikasi web internal untuk tim IT Dev Ops mengelola dan mengi
 [NestJS backend :3000]
   ├─ AuthController      POST /auth/login
   ├─ ApiController       /apis, /equipments, /locations, /equipment-checks/*  (JwtGuard)
-  ├─ PcRegistryService   baca/tulis data/apis.json (atomik)
+  ├─ PcRegistryService   baca/tulis dbo.ApiTargets (SQL, transaksi)
   ├─ PcService           ping ICMP/TCP, HTTP ke PC target
   └─ DbService           mssql pool -> SQL Server pusat
         |
@@ -114,7 +112,7 @@ IT Dev Ops adalah aplikasi web internal untuk tim IT Dev Ops mengelola dan mengi
 **Penyimpanan:**
 | Data | Media |
 |---|---|
-| Daftar PC target | `data/apis.json` |
+| Daftar PC target | SQL Server `ITMonitor` (`dbo.ApiTargets`) |
 | Equipment, Location | SQL Server (`tabEquipment`, `tabLocation`) |
 | Konfigurasi check | API di tiap PC target (sumber kebenaran) |
 
@@ -145,7 +143,7 @@ Semua endpoint selain `/auth/login` memerlukan `Authorization: Bearer <token>`.
 | `JWT_SECRET` | Secret token JWT | wajib |
 | `AUTH_USERNAME` / `AUTH_PASSWORD` | Kredensial login | wajib |
 | `DB_SERVER` / `DB_DATABASE` / `DB_USER` / `DB_PASSWORD` | SQL Server pusat | wajib |
-| `APIS_FILE` | Path file registry PC | `data/apis.json` |
+| `APIS_FILE` | Path input CLI impor registry (bukan penyimpanan runtime) | kosong |
 | `API_BASE_PATH` | Path API di PC target | `/SNCAutoWBLocalAPI` |
 | `PING_TIMEOUT_MS` | Timeout ping/probe | 2000 |
 | `LOOKUP_TIMEOUT_MS` | Timeout lookup location | 6000 |
@@ -154,7 +152,7 @@ Semua endpoint selain `/auth/login` memerlukan `Authorization: Bearer <token>`.
 
 1. Login gagal menampilkan pesan "Username atau password salah"; login sukses mendapat token yang berlaku 12 jam.
 2. Semua endpoint terproteksi JWT (tanpa token → 401).
-3. Tambah/edit/hapus PC langsung tersimpan ke `data/apis.json` dan tampil setelah refresh.
+3. Tambah/edit/hapus PC langsung tersimpan ke `dbo.ApiTargets` dan tampil setelah refresh.
 4. LocationID tidak terdaftar di `tabLocation` (type 7) ditolak dengan pesan menyebut ID bermasalah.
 5. Daftar PC menampilkan status online/offline + latency; PC yang memblokir ICMP tetap terdeteksi via TCP.
 6. Pilih truck → LocationID dicari otomatis; bila PC offline, langsung tampil pesan offline (tanpa delay timeout).

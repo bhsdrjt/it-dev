@@ -154,7 +154,7 @@ export function TruckHistory({ api, initialTarget = null }: Props) {
       <button className="primary transaction-icon-button" title="Tampilkan timeline" aria-label="Tampilkan timeline" aria-busy={busy} disabled={busy}><Icon name="search" /></button>
     </form>
     <p className="helper" id="history-time-help">Waktu mengikuti jam database, tanpa konversi zona waktu. Pilih tanggal dan jam dengan picker. Batas mulai dan selesai termasuk hasil.</p>
-    {initialTarget && <p className="helper anomaly-target-note" role="status">Dari Monitoring transaksi: SK <strong className="mono">{initialTarget.cdn ?? '—'}</strong> · {initialTarget.date}. Rentang 3 jam sebelum dan 5 jam setelah waktu temuan dimuat otomatis.</p>}
+    {initialTarget && <p className="helper anomaly-target-note" role="status">Dari Anomali transaksi: SK <strong className="mono">{initialTarget.cdn ?? '—'}</strong> · {initialTarget.date}. Rentang 3 jam sebelum dan 5 jam setelah waktu temuan dimuat otomatis.</p>}
     {equipmentError && <p className="error" role="alert">Daftar truck gagal dimuat. Masukkan EquipmentID manual. {equipmentError}</p>}
     {error && <p className="error" role="alert">{error}</p>}
     {busy && <p role="status" aria-busy="true">Memuat riwayat truck…</p>}

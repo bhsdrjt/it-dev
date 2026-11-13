@@ -201,7 +201,7 @@ export function AnomalyDashboard({ api, onOpenTransaction, onOpenTruckHistory }:
   return <div className="anomaly-page">
     <div className="page-heading">
       <div>
-        <h1 id="anomalies-title">Monitoring transaksi</h1>
+        <h1 id="anomalies-title">Anomali transaksi</h1>
       </div>
       <div className="heading-actions">
         <div className="anomaly-refresh-meta">
@@ -262,7 +262,7 @@ export function AnomalyDashboard({ api, onOpenTransaction, onOpenTruckHistory }:
     {loading ? (
     <section className="panel anomaly-skeleton" aria-label="Memuat data anomali" aria-busy="true">
       <div className="panel-heading">
-        <div><h2 id="anomalies-title">Monitoring transaksi</h2></div>
+        <div><h2 id="anomalies-title">Anomali transaksi</h2></div>
       </div>
       <div className="anomaly-skeleton-body">
         <div className="skeleton-row">
@@ -355,8 +355,7 @@ export function AnomalyDashboard({ api, onOpenTransaction, onOpenTruckHistory }:
                 {filtered.map(row => <tr key={row.id} className={row.severity === 'critical' ? 'anomaly-row-critical' : undefined}>
                   <td><span className={`anomaly-severity ${row.severity}`}>{severityLabel[row.severity]}</span></td>
                   <td>
-                    <strong>{row.title}</strong>
-                    <span className="anomaly-code">{row.code} · {categoryLabel[row.category]} · K {row.loadingId ?? '—'} / T {row.dumpingId ?? '—'}</span>
+                    <strong title={`${row.code} · ${categoryLabel[row.category]} · K ${row.loadingId ?? '—'} / T ${row.dumpingId ?? '—'}`}>{row.title}</strong>
                     <p className="anomaly-detail">{row.detail}</p>
                   </td>
                   <td><span className="mono">{row.cdn ?? '—'}</span></td>

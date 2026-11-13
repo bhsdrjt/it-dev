@@ -177,7 +177,18 @@ export function AccessManagement({ api }: { api: Api }) {
             const assigned = roles.rolePermissions.filter(link => link.roleId === role.id).map(link => link.permissionId);
             return <article className="access-record access-role-record" key={role.id}>
               <div className="access-record-row"><span className="access-identity"><strong>{role.name}</strong><span>{users.userRoles.filter(link => link.roleId === role.id).length} user</span></span><span className="access-total">{assigned.length} dari {roles.permissions.length} izin</span>
-                <AccessEditor title={`Atur izin · ${role.name}`} disabled={disabled} error={error} notice={notice} onOpen={() => { setError(''); setNotice(''); }}>
+                <AccessEditor title={`Kelola role · ${role.name}`} disabled={disabled} error={error} notice={notice} onOpen={() => { setError(''); setNotice(''); }}>
+              <form className="access-form" key={`role-name-${role.name}`} onSubmit={async event => {
+                event.preventDefault();
+                const name = String(new FormData(event.currentTarget).get('name') ?? '').trim();
+                if (!name || name.length > 100 || /[\x00-\x1F\x7F]/.test(name)) { setError('Nama role wajib diisi, maksimal 100 karakter tanpa karakter kontrol.'); return; }
+                await save(`/auth/admin/roles/${role.id}`, 'PUT', { name }, `Ganti nama role menjadi "${name}"?`);
+              }}><fieldset disabled={disabled}>
+                <legend>Ubah nama role</legend>
+                <label>Nama role<input name="name" required maxLength={100} defaultValue={role.name} autoFocus /></label>
+                <p className="helper">Nama harus unik. Ubah nama tidak mengubah izin atau user yang diberi.</p>
+                <footer className="access-form-footer"><button className="primary">Simpan nama</button></footer>
+              </fieldset></form>
               <form className="access-form" key={assigned.join(',')} onSubmit={event => { event.preventDefault(); void save(`/auth/admin/roles/${role.id}/permissions`, 'PUT', { permissionIds: ids(new FormData(event.currentTarget), 'permissionIds') }); }}><fieldset disabled={disabled}>
                 <legend>Izin untuk {role.name}</legend>
                 <div className="access-options">{roles.permissions.map(permission => <label className="access-option" key={permission.id}><input name="permissionIds" type="checkbox" value={permission.id} defaultChecked={assigned.includes(permission.id)} /><span>{permission.name}</span></label>)}</div>

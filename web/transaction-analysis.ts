@@ -95,7 +95,11 @@ export function groupTruckActivities(rows: Row[], transactions: Row[] = []) {
     const owners = loadings.filter(loading => current.some(event => activityTruckMatches(event.row, loading) &&
       (sameCdn(event.row, text(loading.CoalDeliveryNumber)) || event.at === timestamp(loading.dtEmpty))));
     const boundary = owners.length ? Math.min(...owners.map(loading => tripCutoff(loading, loadings, rows))) : Infinity;
-    if (!current.length || (activityStage(item.row) === 0 && item.at !== current[0].at) || item.at >= boundary) { current = []; segments.push(current); }
+    // MT/Muat Kirim setelah Terima kosong mulai grup baru meski Kirim kosong berikutnya tidak terlihat.
+    // Pemisahan grup bukan bukti bahwa penutup sebelumnya terverifikasi.
+    const startsAfterReceipt = [1, 2].includes(activityStage(item.row) ?? -1) &&
+      current.some(event => activityStage(event.row) === 5 && event.at < item.at);
+    if (!current.length || startsAfterReceipt || (activityStage(item.row) === 0 && item.at !== current[0].at) || item.at >= boundary) { current = []; segments.push(current); }
     current.push(item);
   }
   const closings = new Set<Row>();

@@ -4,6 +4,7 @@ const actions: Record<string, string> = {
   'user.update': 'Ubah user',
   'user.assign': 'Atur role user',
   'role.assign': 'Atur izin role',
+  'role.update': 'Ubah nama role',
   'role.create': 'Tambah role',
   'GET /auth/admin/users': 'Lihat daftar user',
   'GET /auth/admin/roles': 'Lihat role dan izin',
@@ -17,6 +18,13 @@ const actions: Record<string, string> = {
   'GET /transactions/salin-muatan/candidates': 'Lihat kandidat Salin Muatan',
   'POST /transactions/salin-muatan/ke-terima-ada': 'Salin Muatan ke SK Terima yang ada',
   'POST /transactions/generate-sk-terima': 'Buat SK Terima',
+  'GET /productivity/loading-records': 'Lihat FinalLoading produktivitas',
+  'GET /productivity/loading-cycle': 'Lihat rata-rata loading time',
+  'GET /productivity/slow-records': 'Lihat SK di atas rata-rata',
+  'GET /productivity/hauling-slow-records': 'Lihat SK hauling di atas rata-rata',
+  'GET /productivity/locations': 'Lihat front durasi angkut',
+  'GET /productivity/companies': 'Lihat daftar company',
+  'POST /productivity/running-trucks': 'Lihat daftar truck berjalan',
   'GET /transactions/detail': 'Lihat detail transaksi final',
   'GET /transactions/loading-location': 'Preview Get LoadingLocation',
   'POST /transactions/loading-location': 'Get LoadingLocation',
@@ -61,8 +69,8 @@ function record(value: unknown): value is Record<string, unknown> {
 export function auditTarget(target: string, action: string): string {
   if (action === 'user.create') return target ? `Username: ${target}` : '—';
   if (action === 'role.create') return target ? `Role: ${target}` : '—';
-  if (['auth.login', 'user.update', 'user.assign', 'role.assign'].includes(action) && /^\d+$/.test(target)) {
-    return `${action === 'role.assign' ? 'Role' : 'User'} #${target}`;
+  if (['auth.login', 'user.update', 'user.assign', 'role.assign', 'role.update'].includes(action) && /^\d+$/.test(target)) {
+    return `${action === 'role.assign' || action === 'role.update' ? 'Role' : 'User'} #${target}`;
   }
   let parsed: unknown;
   try { parsed = JSON.parse(target); } catch { return target || '—'; }

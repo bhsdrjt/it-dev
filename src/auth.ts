@@ -55,7 +55,7 @@ export class AuthAuditInterceptor implements NestInterceptor {
       }
       const query: Record<string, string> = {};
       if (request.method === 'GET') {
-        for (const key of ['activeOnly', 'apiId', 'equipmentId', 'coalDeliveryNumber', 'nextDT', 'kind', 'tonnageId', 'dumpingTonnageId', 'loadingTonnageId', 'start', 'end', 'starttime', 'endtime', 'code', 'truck', 'cdn', 'severity', 'category']) {
+        for (const key of ['activeOnly', 'apiId', 'equipmentId', 'date', 'locationId', 'asOf', 'page', 'coalDeliveryNumber', 'nextDT', 'kind', 'tonnageId', 'dumpingTonnageId', 'loadingTonnageId', 'start', 'end', 'starttime', 'endtime', 'code', 'truck', 'cdn', 'severity', 'category']) {
           const value: unknown = request.query?.[key];
           if (typeof value === 'string') query[key] = value.slice(0, 200);
         }
@@ -153,6 +153,12 @@ export class AccessController {
   }
   @Put('users/:id/roles') userRoles(@Req() request: AuthRequest, @Param('id') id: string, @Body() body: unknown) {
     return this.db.assignments(request.auth.id, 'user', queryInteger(id, 'User ID'), ids(object(body).roleIds));
+  }
+  @Put('roles/:id') updateRole(@Req() request: AuthRequest, @Param('id') id: string, @Body() body: unknown) {
+    const data = object(body);
+    const name = data.name;
+    if (typeof name !== 'string' || !name.trim() || name.trim().length > 100 || /[\u0000-\u001f\u007f-\u009f]/.test(name)) throw new BadRequestException('Nama role 1–100 karakter tanpa karakter kontrol.');
+    return this.db.updateRole(request.auth.id, queryInteger(id, 'Role ID'), name.trim());
   }
   @Put('roles/:id/permissions') rolePermissions(@Req() request: AuthRequest, @Param('id') id: string, @Body() body: unknown) {
     return this.db.assignments(request.auth.id, 'role', queryInteger(id, 'Role ID'), ids(object(body).permissionIds));

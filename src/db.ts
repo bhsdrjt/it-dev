@@ -696,6 +696,82 @@ export class DbService implements OnModuleDestroy {
   equipment(id: number) {
     return this.query<Equipment>('SELECT EquipmentID, strTruckCN FROM tabEquipment WHERE EquipmentID = @id', id);
   }
+  loadingCycle(locationId: number | null, period: 'day' | 'shift1' | 'shift2' = 'day', start?: Date, end?: Date, companyId?: number) {
+    return this.withQueries(() => this.read(async request => {
+      if (start !== undefined) request.input('start', sql.DateTime, start);
+      if (end !== undefined) request.input('end', sql.DateTime, end);
+      if (companyId !== undefined) request.input('companyId', sql.Int, companyId);
+      const result = await request.input('locationId', sql.Int, locationId).input('period', sql.VarChar(6), period)
+        .execute('dbo.usp_HaulingProductivitySummary');
+      const [window, rows] = result.recordsets as unknown as [
+        { start: Date; end: Date; asOf: Date }[],
+        { LocationID: number; strLocationName: string; totalCount: number; validCount: number; averageMinutes: number | null; slowCount: number; arrivedCount: number; pendingCount: number; totalTonnes: number | null; tonnageCount: number; truckRunning: number; equipmentIdsJson: string; destinationsJson: string }[]
+      ];
+      const { start: rangeStart, end: rangeEnd, asOf } = window[0];
+      const validCount = rows.reduce((sum, row) => sum + row.validCount, 0);
+      const totalCount = rows.reduce((sum, row) => sum + row.totalCount, 0);
+      const slowCount = rows.reduce((sum, row) => sum + row.slowCount, 0);
+      return { start: rangeStart, end: rangeEnd, asOf, period, locationId, companyId: companyId ?? null,
+        rows: rows.map(({ destinationsJson, equipmentIdsJson, ...row }) => ({ ...row, equipmentIds: JSON.parse(equipmentIdsJson) as number[], destinations: JSON.parse(destinationsJson) as { name: string | null; truckRunning: number; equipmentIds: number[]; transactionCount: number; averageHaulingMinutes: number | null; haulingCount: number; arrivedCount: number; pendingCount: number; slowCount: number }[] })),
+        totalCount, validCount, slowCount,
+        averageMinutes: validCount ? rows.reduce((sum, row) => sum + (row.averageMinutes ?? 0) * row.validCount, 0) / validCount : null };
+    }));
+  }
+  loadingRecords(start: Date, asOf: Date, locationId: number | null, page: number, end: Date, destination?: string, arrivalStatus?: 'arrived' | 'pending', companyId?: number) {
+    return this.withQueries(() => this.read(async request => {
+      if (destination !== undefined) request.input('destination', sql.NVarChar(4000), destination);
+      if (arrivalStatus !== undefined) request.input('arrivalStatus', sql.VarChar(7), arrivalStatus);
+      if (companyId !== undefined) request.input('companyId', sql.Int, companyId);
+      const rows = (await request.input('start', sql.DateTime, start).input('asOf', sql.DateTime, asOf).input('end', sql.DateTime, end)
+        .input('locationId', sql.Int, locationId).input('offset', sql.Int, (page - 1) * 25)
+        .execute<Record<string, unknown>>('dbo.usp_HaulingProductivityLoadingRecords')).recordset;
+      return { rows: rows.slice(0, 25), hasMore: rows.length > 25, page };
+    }));
+  }
+  runningTrucks(equipmentIds: number[]) {
+    return this.read(async request => {
+      // Driver Tedious mengirim sql.Xml sebagai nvarchar; cast sebelum memakai metode XML.
+      const rows = (await request.input('equipmentIds', sql.Xml, `<ids>${equipmentIds.map(id => `<id>${id}</id>`).join('')}</ids>`)
+        .query<{ EquipmentID: number; strEquipmentName: string | null; companyName: string | null }>(`DECLARE @ids xml = CAST(@equipmentIds AS xml);
+          SELECT e.EquipmentID, e.strTruckCN AS strEquipmentName, c.strCompany AS companyName
+          FROM @ids.nodes('/ids/id') ids(id)
+          JOIN dbo.tabEquipment e ON e.EquipmentID = ids.id.value('.', 'int')
+          LEFT JOIN dbo.tabCompany c ON c.CompanyID = e.CompanyID
+          ORDER BY e.strTruckCN, e.EquipmentID`)).recordset;
+      return { rows };
+    });
+  }
+  // SK yang durasi loading-nya melebihi rata-rata lokasi pada periode yang sama; digunakan untuk kartu "SK di atas rata-rata" dan drilldown-nya.
+  slowRecords(start: Date, asOf: Date, locationId: number | null, page: number, end: Date, companyId?: number) {
+    return this.withQueries(() => this.read(async request => {
+      if (companyId !== undefined) request.input('companyId', sql.Int, companyId);
+      const rows = (await request.input('start', sql.DateTime, start).input('asOf', sql.DateTime, asOf).input('end', sql.DateTime, end)
+        .input('locationId', sql.Int, locationId).input('offset', sql.Int, (page - 1) * 25)
+        .execute<Record<string, unknown>>('dbo.usp_HaulingProductivitySlowRecords')).recordset;
+      return { rows: rows.slice(0, 25), hasMore: rows.length > 25, page,
+        totalCount: (rows[0] as { totalCount?: number } | undefined)?.totalCount ?? 0 };
+    }));
+  }
+  haulingSlowRecords(start: Date, asOf: Date, locationId: number, page: number, end: Date, destination: string, companyId?: number) {
+    return this.withQueries(() => this.read(async request => {
+      if (companyId !== undefined) request.input('companyId', sql.Int, companyId);
+      const rows = (await request.input('start', sql.DateTime, start).input('asOf', sql.DateTime, asOf).input('end', sql.DateTime, end)
+        .input('locationId', sql.Int, locationId).input('destination', sql.NVarChar(4000), destination).input('offset', sql.Int, (page - 1) * 25)
+        .execute<Record<string, unknown>>('dbo.usp_HaulingProductivityHaulingSlowRecords')).recordset;
+      return { rows: rows.slice(0, 25), hasMore: rows.length > 25, page,
+        totalCount: (rows[0] as { totalCount?: number } | undefined)?.totalCount ?? 0 };
+    }));
+  }
+  productivityCompanies() {
+    return this.read(async request => (await request.query<{ CompanyID: number; companyName: string | null }>(`
+      SELECT CompanyID, strCompany AS companyName
+      FROM dbo.tabCompany
+      WHERE dtDeletedAt IS NULL
+      ORDER BY strCompany, CompanyID;`)).recordset);
+  }
+  productivityLocations() {
+    return this.read(async request => (await request.execute<Location>('dbo.usp_HaulingProductivityLocations')).recordset);
+  }
   locations() {
     return this.query<Location>('SELECT LocationID, strLocationName FROM tabLocation WHERE locationTypeID = 7 AND dtDeletedAt IS NULL ORDER BY strLocationName');
   }

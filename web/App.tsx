@@ -1,3 +1,4 @@
+import { HaulingProductivity } from './HaulingProductivity';
 import { BiostarImport } from './BiostarImport';
 import { AccessManagement } from './AccessManagement';
 import { PermissionsContext, pagePermissions } from './permissions';
@@ -46,6 +47,7 @@ const menuIcons = {
   equipment: 'M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.1-2.1z',
   transactions: 'M4 20V10M10 20V4M16 20v-7M3 20h18',
   anomalies: 'M2 12h4l3-7 4 14 3-7h6',
+  productivity: 'M3 3v18h18M7 14l4-4 4 2 6-7M17 5h4v4',
   activity: 'M3 7V3m0 4h4M3.6 7a9 9 0 1 1-.6 8M12 7v5l3 2',
   access: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M2 21v-2a6 6 0 0 1 10-4.5M15 16v-2a2 2 0 0 1 4 0v2m-5 0h6v5h-6z',
   audit: 'M14 21H5V3h10l4 4v5M14 3v5h5M8 11h5M8 15h3M19 16a3 3 0 1 0-6 0 3 3 0 0 0 6 0m-1 2 3 3',
@@ -173,10 +175,14 @@ function Dashboard({ api, log, entries, logout, permissions, roles, displayName 
   type Page = keyof typeof pagePermissions | 'audit';
   const firstPage: Page | undefined = (Object.keys(pagePermissions) as (keyof typeof pagePermissions)[]).find(key => can(pagePermissions[key])) ?? (isAdmin ? 'audit' : undefined);
   const [page, updatePage] = useState<Page>(firstPage ?? 'activity');
+  const [monitoringOpen, setMonitoringOpen] = useState(() => firstPage === 'anomalies' || firstPage === 'hauling-productivity');
+  const [analysisOpen, setAnalysisOpen] = useState(() => firstPage === 'transactions' || firstPage === 'truck-history');
   // Keep visited pages mounted so drafts/results survive navigation; unopened pages do no work.
   const [visited, setVisited] = useState(() => new Set<Page>(firstPage ? [firstPage] : []));
   const setPage = (next: Page) => {
     if (!(next === 'audit' ? isAdmin : can(pagePermissions[next]))) return;
+    if (next === 'anomalies' || next === 'hauling-productivity') setMonitoringOpen(true);
+    if (next === 'transactions' || next === 'truck-history') setAnalysisOpen(true);
     setVisited(old => old.has(next) ? old : new Set([...old, next]));
     updatePage(next);
   };
@@ -305,16 +311,27 @@ function Dashboard({ api, log, entries, logout, permissions, roles, displayName 
     });
   }
   const pcRows = pcs.filter(pc => `${pc.apiName} ${pc.ipAPI} ${pc.locationIDs.map(id => `${id} ${locations.find(l => l.LocationID === id)?.strLocationName || ''}`).join(' ')}`.toLowerCase().includes(pcSearch.toLowerCase()));
-  const pageLabel = { equipment: 'Equipment checks', transactions: 'Analisa transaksi', anomalies: 'Monitoring transaksi', 'truck-history': 'Timeline truck', 'coal-calory': 'Coal calory', activity: 'Activity log', access: 'Manajemen akses', 'biostar-import': 'Import Biostar', audit: 'User Audit' } as const;
+  const pageLabel = { equipment: 'Equipment checks', transactions: 'Analisa transaksi', anomalies: 'Anomali transaksi', 'truck-history': 'Timeline truck', 'coal-calory': 'Coal calory', activity: 'Activity log', access: 'Manajemen akses', 'biostar-import': 'Import Biostar', 'hauling-productivity': 'Durasi Angkut', audit: 'User Audit' } as const;
   return <div className="workspace">
     <aside className="sidebar">
       <a className="brand" href="#workspace" onClick={() => firstPage && setPage(firstPage)}><span className="brand-mark">IT</span> DEV OPS</a>
       <span className="sidebar-label" hidden={!firstPage}>WORKSPACE</span>
       <nav aria-label="Menu utama" hidden={!firstPage}>
-        <button hidden={!can('monitoring.view')} aria-current={page === 'anomalies' ? 'page' : undefined} onClick={() => setPage('anomalies')}><MenuIcon name="anomalies" /> Monitoring transaksi</button>
+        {can('monitoring.view') && <div className="sidebar-group">
+          <button type="button" className="sidebar-group-toggle" aria-expanded={monitoringOpen} aria-controls="sidebar-monitoring" onClick={() => setMonitoringOpen(open => !open)}><MenuIcon name="anomalies" /> Monitoring transaksi</button>
+          <div id="sidebar-monitoring" className="sidebar-submenu" hidden={!monitoringOpen}>
+            <button aria-current={page === 'anomalies' ? 'page' : undefined} onClick={() => setPage('anomalies')}>Anomali transaksi</button>
+            <button aria-current={page === 'hauling-productivity' ? 'page' : undefined} onClick={() => setPage('hauling-productivity')}>Durasi Angkut</button>
+          </div>
+        </div>}
+        {(can('transactions.view') || can('timeline.view')) && <div className="sidebar-group">
+          <button type="button" className="sidebar-group-toggle" aria-expanded={analysisOpen} aria-controls="sidebar-analysis" onClick={() => setAnalysisOpen(open => !open)}><MenuIcon name="transactions" /> Analisa</button>
+          <div id="sidebar-analysis" className="sidebar-submenu" hidden={!analysisOpen}>
+            {can('transactions.view') && <button aria-current={page === 'transactions' ? 'page' : undefined} onClick={() => setPage('transactions')}>Analisa transaksi</button>}
+            {can('timeline.view') && <button aria-current={page === 'truck-history' ? 'page' : undefined} onClick={() => setPage('truck-history')}>Timeline truck</button>}
+          </div>
+        </div>}
         <button hidden={!can('equipment.view')} aria-current={page === 'equipment' ? 'page' : undefined} onClick={() => setPage('equipment')}><MenuIcon name="equipment" /> Equipment checks</button>
-        <button hidden={!can('transactions.view')} aria-current={page === 'transactions' ? 'page' : undefined} onClick={() => setPage('transactions')}><MenuIcon name="transactions" /> Analisa transaksi</button>
-        <button hidden={!can('timeline.view')} aria-current={page === 'truck-history' ? 'page' : undefined} onClick={() => setPage('truck-history')}><MenuIcon name="history" /> Timeline truck</button>
         <button hidden={!can('coal.view')} aria-current={page === 'coal-calory' ? 'page' : undefined} onClick={() => setPage('coal-calory')}><MenuIcon name="calory" /> Coal calory</button>
         {can('biostar.import') && <button className="biostar-nav" aria-current={page === 'biostar-import' ? 'page' : undefined} onClick={() => setPage('biostar-import')}><MenuIcon name="import" /> Import Biostar</button>}
         {can('access.manage') && <button aria-current={page === 'access' ? 'page' : undefined} onClick={() => setPage('access')}><MenuIcon name="access" /> Manajemen akses</button>}
@@ -544,6 +561,11 @@ function Dashboard({ api, log, entries, logout, permissions, roles, displayName 
       <section className="equipment-page menu-page" hidden={page !== 'coal-calory' || !can('coal.view')} aria-labelledby="coal-calory-title">
         {visited.has('coal-calory') && can('coal.view') && <CoalCalory api={api} log={log} />}
       </section>
+      {page === 'hauling-productivity' && can('monitoring.view') && <HaulingProductivity api={api} onOpenTransaction={cdn => {
+        setTransactionTarget({ cdn }); setPage('transactions');
+      }} onOpenTruckHistory={target => {
+        setTruckTarget(target); setPage('truck-history');
+      }} />}
       {page === 'access' && can('access.manage') && <AccessManagement api={api} />}
       {page === 'biostar-import' && can('biostar.import') && <BiostarImport api={api} />}
       {page === 'audit' && isAdmin && <UserAudit api={api} />}

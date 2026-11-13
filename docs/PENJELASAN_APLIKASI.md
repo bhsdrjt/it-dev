@@ -49,11 +49,11 @@ Penting dipahami agar tidak bingung saat ada data yang "tidak muncul":
 
 | Data | Disimpan di | Artinya |
 | --- | --- | --- |
-| Daftar PC target (nama, IP, lokasi) | File `data/apis.json` di server | Dikelola dari menu Equipment checks |
+| Daftar PC target (nama, IP, lokasi) | Database `ITMonitor` (`dbo.ApiTargets`) | Dikelola dari menu Equipment checks |
 | Truck, lokasi, transaksi, kualitas batu bara | SQL Server pusat | Sumber kebenaran data operasional |
 | Konfigurasi equipment check | API lokal di tiap PC (`SNCAutoWBLocalAPI`) | Sumber kebenaran konfigurasi check |
 
-Jadi: kalau database pusat mati, daftar PC tetap tampil tapi pilihan truck/lokasi gagal dimuat. Kalau PC target mati, konfigurasi check tidak bisa dibaca/dikirim.
+Jadi: kalau database pusat mati, daftar PC tetap tampil (registry ada di `ITMonitor`) tapi pilihan truck/lokasi gagal dimuat. Kalau database `ITMonitor` mati, aplikasi menolak login dan seluruh operasi registry dengan pesan 503. Kalau PC target mati, konfigurasi check tidak bisa dibaca/dikirim.
 
 ---
 
@@ -82,7 +82,7 @@ Layar utama untuk mengelola PC target dan mengirim konfigurasi.
 
 Catatan: setelah pengiriman timeout, **muat ulang data sebelum mencoba lagi**. Bisa jadi PC sudah menerapkan perubahan meskipun jawabannya tidak sampai ke server.
 
-### 5.2 Monitoring transaksi
+### 5.2 Anomali transaksi
 
 Dasbor ringkasan temuan/kejanggalan transaksi lintas SK dan truck.
 
@@ -188,7 +188,7 @@ Hal-hal berikut **belum** ada di versi ini:
 - Riwayat perubahan permanen di database (audit trail).
 - Notifikasi otomatis saat PC offline.
 - Tampilan yang dioptimalkan untuk ponsel.
-- Dasbor **Monitoring transaksi** masih memakai data contoh.
+- Dasbor **Anomali transaksi** masih memakai data contoh.
 
 Selain itu:
 
