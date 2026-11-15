@@ -86,7 +86,8 @@ export class BiostarImportController {
     const data = object(body);
     const revision = data.revision;
     if (typeof revision !== 'number' || !Number.isFinite(revision) || revision < 0) throw new BadRequestException('Revisi wajib diisi.');
-    return biostarService.confirm(id, revision);
+    if (data.confirmMerge !== undefined && typeof data.confirmMerge !== 'boolean') throw new BadRequestException('confirmMerge harus boolean.');
+    return biostarService.confirm(id, revision, data.confirmMerge === true);
   }
 
   @Post(':id/cancel')

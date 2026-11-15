@@ -268,7 +268,8 @@ export type ImportUser = {
   sourceUsrUid: string;
   sourceUsrId: string;
   targetUsrId: string;
-  status: 'Tetap' | 'Diganti' | 'Diblokir' | 'Dilewati';
+  targetUsrUid?: number;
+  status: 'Tetap' | 'Diganti' | 'Digabung' | 'Diblokir' | 'Dilewati';
   fingerprintCount: number;
   csnCount: number;
   // Profil T_USR (diisi dari CSV bila tersisa, null jika tidak ada -> default DB).
@@ -346,6 +347,10 @@ export type ImportJob = {
   updatedAt: Date;
   cancelled: boolean;
   parsed?: ParsedPackage;
+  // Original references retain validation and counts after skipped credentials are filtered.
+  original?: ParsedPackage;
+  mergeState?: Record<string, string>;
+  approvedTargets?: { sourceUsrUid: string; targetUsrId: string; targetUsrUid?: number }[];
 };
 
 export type ImportSummary = {
@@ -366,7 +371,8 @@ export type PreviewUser = {
   sourceUsrId: string;
   name: string | null;
   targetUsrId: string;
-  status: 'Tetap' | 'Diganti' | 'Diblokir' | 'Dilewati';
+  targetUsrUid?: number;
+  status: 'Tetap' | 'Diganti' | 'Digabung' | 'Diblokir' | 'Dilewati';
   reason: string | null;
   fingerprintCount: number;
   csnCount: number;
@@ -377,26 +383,216 @@ export type ImportPreview = {
   users: PreviewUser[];
   changedCount: number;
   unchangedCount: number;
+  mergeCount: number;
   credentialCount: { fingerprint: number; card: number; relation: number };
 };
 
-function skipExistingNames(parsed: ParsedPackage, names: Set<string>): void {
-  // ponytail: exact string match, including case and spaces; normalize here only if matching rules change.
-  const skipped = new Set(parsed.users.filter(u => u.nm !== null && u.nm !== '' && names.has(u.nm)).map(u => u.sourceUsrUid));
-  const removedCards = new Set(parsed.relations.filter(r => skipped.has(r.sourceUsrUid)).map(r => r.sourceCrdUid));
-  parsed.users = parsed.users.filter(u => !skipped.has(u.sourceUsrUid));
-  parsed.fingerprints = parsed.fingerprints.filter(f => !skipped.has(f.sourceUsrUid));
+function templateBuffer(value: string | null): Buffer | null {
+  if (value === null) return null;
+  const data = Buffer.from(value, 'base64');
+  if (data.toString('base64') !== value) throw new BadRequestException('fingerprints.csv: template harus Base64 valid (kanonis).');
+  return data;
+}
+
+function fingerprintKey(tml0: Buffer | null, tml1: Buffer | null): string | null {
+  // ponytail: exact ordered template pair, not biometric matching; use a verified BioStar SDK for scan equivalence.
+  if (!tml0?.length && !tml1?.length) return null;
+  return JSON.stringify([tml0?.toString('base64') ?? null, tml1?.toString('base64') ?? null]);
+}
+
+type ExistingData = {
+  usrIds: Set<string>;
+  crdCsns: Set<string>;
+  fingerprintKeys: Set<string>;
+  users: { USRID: string | null; NM: string | null; USRUID: number | null; DEL: string | null; ISUSRGR: string | null }[];
+  fingerprints: { USRUID: number | null; FNGPIDX: number | null; TMPL0: Buffer | null; TMPL1: Buffer | null }[];
+  cards: { CRDUID: number | null; CRDCSN: string | null }[];
+  relations: { USRUID: number | null; CRDUID: number | null; IDX: number | null }[];
+};
+
+function validUid(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 2147483647;
+}
+
+function copyPackage(parsed: ParsedPackage): ParsedPackage {
+  return { ...parsed, users: parsed.users.map(u => ({ ...u })), fingerprints: [...parsed.fingerprints], cards: [...parsed.cards], relations: [...parsed.relations],
+    preview: { ...parsed.preview, users: parsed.preview.users.map(u => ({ ...u })) } };
+}
+
+function mergeState(existing: ExistingData, uid: number): string {
+  // ponytail: target card changes require a new preview; fingerprints never participate in merges.
+  const cards = existing.relations.filter(r => r.USRUID === uid)
+    .map(r => JSON.stringify([r.CRDUID, r.IDX, existing.cards.filter(c => c.CRDUID === r.CRDUID).map(c => c.CRDCSN).sort()])).sort();
+  return sha256(Buffer.from(JSON.stringify(cards)));
+}
+
+function skipExistingCredentials(parsed: ParsedPackage, existing: ExistingData, previous?: ParsedPackage): void {
+  const { crdCsns, fingerprintKeys } = existing;
+  const skipped = new Set<string>();
+  const nameUsers = new Set<string>();
+  const mergeUsers = new Set<string>();
+  const occupiedRelations = new Set<ImportRelation>();
+  const previews = new Map(parsed.preview.users.map(u => [u.sourceUsrUid, u]));
+  const priorUsers = previous && new Set(previous.users.map(u => u.sourceUsrUid));
+  const linkedCards = new Set(parsed.relations.map(r => r.sourceCrdUid));
+  const cards = new Map(parsed.cards.map(c => [c.sourceCrdUid, c]));
+  const skip = (u: ImportUser, reason: string) => {
+    skipped.add(u.sourceUsrUid);
+    const preview = previews.get(u.sourceUsrUid)!;
+    preview.status = 'Dilewati';
+    preview.reason = preview.reason ? `${preview.reason} ${reason}` : reason;
+  };
+  const targets = new Map<number, ImportUser>();
+  for (const u of parsed.users) {
+    const preview = previews.get(u.sourceUsrUid)!;
+    if (priorUsers && !priorUsers.has(u.sourceUsrUid)) {
+      skipped.add(u.sourceUsrUid);
+      Object.assign(preview, previous!.preview.users.find(p => p.sourceUsrUid === u.sourceUsrUid));
+      continue;
+    }
+    // Exact name comparison includes case and spaces; no fuzzy or normalized identity matching.
+    const candidates = u.nm?.trim() ? existing.users.filter(t => t.NM === u.nm) : [];
+    if (candidates.length) nameUsers.add(u.sourceUsrUid);
+    if (!u.sourceUsrUid.trim() || !u.sourceUsrId.trim()) {
+      skip(u, 'Identitas source_usr_uid/USRID kosong atau tidak valid.');
+      continue;
+    }
+    if (!candidates.length) continue;
+    if (candidates.length !== 1) {
+      skip(u, 'Nama sama persis ambigu: lebih dari satu user tujuan.');
+      continue;
+    }
+    const target = candidates[0];
+    if (!validUid(target.USRUID) || typeof target.USRID !== 'string' || !target.USRID.trim()
+      || existing.users.filter(t => t.USRUID === target.USRUID || t.USRID === target.USRID).length !== 1) {
+      skip(u, 'Identitas USRUID/USRID user tujuan hilang, ambigu, atau tidak valid.');
+      continue;
+    }
+    if (target.DEL !== 'N' || target.ISUSRGR !== 'N') {
+      skip(u, 'User tujuan tidak aktif (DEL harus N dan ISUSRGR harus N).');
+      continue;
+    }
+    u.targetUsrUid = preview.targetUsrUid = target.USRUID;
+    u.targetUsrId = preview.targetUsrId = target.USRID;
+    preview.status = 'Digabung';
+    mergeUsers.add(u.sourceUsrUid);
+    const prior = targets.get(target.USRUID);
+    if (prior) {
+      skip(prior, 'Beberapa user paket mengarah ke USRUID tujuan yang sama.');
+      skip(u, 'Beberapa user paket mengarah ke USRUID tujuan yang sama.');
+    }
+    targets.set(target.USRUID, u);
+    if (existing.relations.some(r => r.USRUID === target.USRUID && (!validUid(r.CRDUID)
+      || r.IDX === null || !Number.isInteger(r.IDX) || r.IDX < 0 || r.IDX > 2147483647
+      || existing.cards.filter(c => c.CRDUID === r.CRDUID).length !== 1
+      || !existing.cards.some(c => c.CRDUID === r.CRDUID && typeof c.CRDCSN === 'string' && c.CRDCSN.trim())))) {
+      skip(u, 'Relasi kartu tujuan memiliki CSN kosong, IDX atau identitas kartu tidak valid.');
+    }
+  }
+  // Rechecks only remove data; skipped users, fingerprints, cards and relations never return.
+  if (previous) {
+    parsed.fingerprints = parsed.fingerprints.filter(f => previous.fingerprints.includes(f));
+    parsed.relations = parsed.relations.filter(r => previous.relations.includes(r));
+    parsed.cards = parsed.cards.filter(c => previous.cards.includes(c));
+  }
+  const existingCards = new Set(parsed.cards.filter(c => crdCsns.has(c.crdCsn)).map(c => c.sourceCrdUid));
+  parsed.relations = parsed.relations.filter(r => {
+    if (skipped.has(r.sourceUsrUid) || existingCards.has(r.sourceCrdUid)) return false;
+    const uid = previews.get(r.sourceUsrUid)!.targetUsrUid;
+    if (uid !== undefined && existing.relations.some(t => t.USRUID === uid && t.IDX === r.idx)) {
+      occupiedRelations.add(r);
+      return false;
+    }
+    return true;
+  });
+  // Validate only new card relations that could be appended, never ownership of an existing CSN.
+  for (const u of parsed.users) {
+    if (!mergeUsers.has(u.sourceUsrUid) || skipped.has(u.sourceUsrUid)) continue;
+    const userRelations = parsed.relations.filter(r => r.sourceUsrUid === u.sourceUsrUid);
+    for (const r of userRelations) {
+      const card = cards.get(r.sourceCrdUid)!;
+      if (r.idx === null || !Number.isInteger(r.idx) || r.idx < 0 || r.idx > 2147483647) {
+        skip(u, 'IDX relasi kartu tidak valid; merge tidak boleh memetakan ulang slot.');
+      }
+      if (userRelations.some(t => t !== r && (t.idx === r.idx || cards.get(t.sourceCrdUid)!.crdCsn === card.crdCsn))) {
+        skip(u, 'IDX atau CSN kartu duplikat dalam credential merge.');
+      }
+    }
+  }
+  const safeRelations = parsed.relations.filter(r => !skipped.has(r.sourceUsrUid));
+  for (const u of parsed.users) {
+    if (!mergeUsers.has(u.sourceUsrUid) || skipped.has(u.sourceUsrUid)) continue;
+    if (safeRelations.some(r => r.sourceUsrUid === u.sourceUsrUid && safeRelations.some(t =>
+      t.sourceUsrUid !== u.sourceUsrUid && cards.get(t.sourceCrdUid)!.crdCsn === cards.get(r.sourceCrdUid)!.crdCsn))) {
+      skip(u, 'Kartu CSN juga dipakai user lain dalam paket.');
+    }
+  }
+  parsed.fingerprints = parsed.fingerprints.filter(f => {
+    if (skipped.has(f.sourceUsrUid) || nameUsers.has(f.sourceUsrUid)) return false;
+    const key = fingerprintKey(f.tml0, f.tml1);
+    return key === null || !fingerprintKeys.has(key);
+  });
   parsed.relations = parsed.relations.filter(r => !skipped.has(r.sourceUsrUid));
-  const retainedCards = new Set(parsed.relations.map(r => r.sourceCrdUid));
-  parsed.cards = parsed.cards.filter(c => !removedCards.has(c.sourceCrdUid) || retainedCards.has(c.sourceCrdUid));
+  const fpCounts = new Map<string, number>();
+  const csnCounts = new Map<string, number>();
+  for (const f of parsed.fingerprints) fpCounts.set(f.sourceUsrUid, (fpCounts.get(f.sourceUsrUid) ?? 0) + 1);
+  for (const r of parsed.relations) csnCounts.set(r.sourceUsrUid, (csnCounts.get(r.sourceUsrUid) ?? 0) + 1);
   for (const u of parsed.preview.users) {
-    if (!skipped.has(u.sourceUsrUid)) continue;
-    u.status = 'Dilewati';
-    u.targetUsrId = '';
-    u.reason = 'Nama sama persis sudah ada di server tujuan; user dan credential tidak diimpor.';
+    if (priorUsers && !priorUsers.has(u.sourceUsrUid)) continue;
+    const fingerprintCount = fpCounts.get(u.sourceUsrUid) ?? 0;
+    const csnCount = csnCounts.get(u.sourceUsrUid) ?? 0;
+    const removedFp = u.fingerprintCount - fingerprintCount;
+    const removedCsn = u.csnCount - csnCount;
+    if (skipped.has(u.sourceUsrUid)) {
+      u.reason = `${u.reason} User beserta seluruh credential dilewati. ${removedFp} fingerprint dilewati${nameUsers.has(u.sourceUsrUid) ? ' karena nama sama persis' : ''}; ${removedCsn} kartu CSN dilewati.`;
+    } else if (mergeUsers.has(u.sourceUsrUid)) {
+      u.reason = `Nama sama persis; tambah ${csnCount} kartu CSN ke user tujuan tanpa mengubah profil. ${removedFp} fingerprint dilewati karena nama sama persis (tanpa perbandingan template); ${removedCsn} kartu CSN dilewati.`;
+      const occupied = [...occupiedRelations].filter(r => r.sourceUsrUid === u.sourceUsrUid);
+      if (occupied.length) u.reason += ` ${occupied.length} relasi dilewati karena IDX kartu ${occupied.map(r => r.idx).join(', ')} tujuan sudah terisi; kartu lama tidak ditimpa.`;
+      const existingCount = removedCsn - occupied.length;
+      if (existingCount) u.reason += ` ${existingCount} kartu CSN sudah ada di server tujuan atau telah dilewati pada preview; kepemilikan tidak diubah.`;
+      if (!csnCount) {
+        skipped.add(u.sourceUsrUid);
+        u.reason += ' Tidak ada kartu CSN baru untuk digabung; user dilewati.';
+      }
+    } else if (removedFp || removedCsn) {
+      u.reason = `${removedFp} fingerprint identik dan ${removedCsn} kartu CSN sudah ada di server tujuan; credential tersebut dilewati.`;
+      if (!fingerprintCount && !csnCount) {
+        skipped.add(u.sourceUsrUid);
+        u.reason += ' Tidak ada credential tersisa; user dilewati.';
+      }
+    }
+    u.fingerprintCount = fingerprintCount;
+    u.csnCount = csnCount;
+    if (skipped.has(u.sourceUsrUid)) {
+      u.status = 'Dilewati';
+      if (u.targetUsrUid === undefined) u.targetUsrId = '';
+    }
+    const prior = previous?.preview.users.find(p => p.sourceUsrUid === u.sourceUsrUid);
+    if (prior && mergeUsers.has(u.sourceUsrUid) && !skipped.has(u.sourceUsrUid)
+      && prior.targetUsrUid === u.targetUsrUid && prior.targetUsrId === u.targetUsrId
+      && prior.fingerprintCount === fingerprintCount && prior.csnCount === csnCount) u.reason = prior.reason;
+  }
+  parsed.users = parsed.users.filter(u => !skipped.has(u.sourceUsrUid));
+  const retainedCards = new Set(parsed.relations.map(r => r.sourceCrdUid));
+  parsed.cards = parsed.cards.filter(c => !existingCards.has(c.sourceCrdUid)
+    && (!linkedCards.has(c.sourceCrdUid) || retainedCards.has(c.sourceCrdUid)));
+  const plan = previous ? null : planUserIds(parsed.users.filter(u => !mergeUsers.has(u.sourceUsrUid)).map(u => u.sourceUsrId), existing.usrIds);
+  for (const u of parsed.users) {
+    const preview = previews.get(u.sourceUsrUid)!;
+    if (!mergeUsers.has(u.sourceUsrUid)) {
+      preview.targetUsrId = plan ? plan.get(u.sourceUsrId)! : previous!.preview.users.find(p => p.sourceUsrUid === u.sourceUsrUid)!.targetUsrId;
+      preview.status = preview.targetUsrId === u.sourceUsrId ? 'Tetap' : 'Diganti';
+      if (preview.status === 'Diganti') preview.reason = ['Konflik USRID di target.', preview.reason].filter(Boolean).join(' ');
+    }
+    u.targetUsrId = preview.targetUsrId;
+    u.status = preview.status;
+    u.fingerprintCount = preview.fingerprintCount;
+    u.csnCount = preview.csnCount;
   }
   parsed.preview.changedCount = parsed.preview.users.filter(u => u.status === 'Diganti').length;
   parsed.preview.unchangedCount = parsed.preview.users.filter(u => u.status === 'Tetap').length;
+  parsed.preview.mergeCount = parsed.preview.users.filter(u => u.status === 'Digabung').length;
   parsed.preview.credentialCount = { fingerprint: parsed.fingerprints.length, card: parsed.cards.length, relation: parsed.relations.length };
 }
 
@@ -585,8 +781,8 @@ export class BiostarService {
         fingerprints.push({
           sourceUsrUid, fngpIdx,
           dur: getCell(row, fDurIdx, 'fingerprints.csv', r + 2),
-          tml0: t0Raw === null ? null : Buffer.from(t0Raw, 'base64'),
-          tml1: t1Raw === null ? null : Buffer.from(t1Raw, 'base64'),
+          tml0: templateBuffer(t0Raw),
+          tml1: templateBuffer(t1Raw),
           chs: getCell(row, fChsIdx, 'fingerprints.csv', r + 2),
           lstmod: getCell(row, fLstIdx, 'fingerprints.csv', r + 2),
         });
@@ -645,24 +841,21 @@ export class BiostarService {
         });
       }
 
+      if (fingerprints.some(f => !seenUid.has(f.sourceUsrUid))) throw new BadRequestException('Fingerprint merujuk user yang tidak ada dalam paket.');
+      if (relations.some(r => !seenUid.has(r.sourceUsrUid) || !seenCrd.has(r.sourceCrdUid))) throw new BadRequestException('Relasi merujuk user/kartu yang tidak ada dalam paket.');
+
       const pool = await this.biostarConnect();
-      const { usrIds, names } = await this.fetchExistingIds(pool);
-      const eligible = users.filter(u => u.nm === null || u.nm === '' || !names.has(u.nm));
-      const plan = planUserIds(eligible.map(u => u.sourceUsrId), usrIds);
-      const previewUsers: PreviewUser[] = users.map(u => {
-        const target = plan.get(u.sourceUsrId) ?? u.sourceUsrId;
-        return {
-          sourceUsrUid: u.sourceUsrUid,
-          sourceUsrId: u.sourceUsrId,
-          name: u.nm,
-          targetUsrId: target,
-          status: target === u.sourceUsrId ? 'Tetap' : 'Diganti',
-          reason: target === u.sourceUsrId ? null : 'Konflik USRID di target',
-          fingerprintCount: fingerprints.filter(f => f.sourceUsrUid === u.sourceUsrUid).length,
-          csnCount: relations.filter(rel => rel.sourceUsrUid === u.sourceUsrUid).length,
-        };
-      });
-      const changed = previewUsers.filter(u => u.status === 'Diganti').length;
+      const existing = await this.fetchExistingIds(pool);
+      const previewUsers: PreviewUser[] = users.map(u => ({
+        sourceUsrUid: u.sourceUsrUid,
+        sourceUsrId: u.sourceUsrId,
+        name: u.nm,
+        targetUsrId: u.sourceUsrId,
+        status: 'Tetap',
+        reason: null,
+        fingerprintCount: 0,
+        csnCount: 0,
+      }));
       const fpByUser = new Map<string, number>();
       for (const f of fingerprints) fpByUser.set(f.sourceUsrUid, (fpByUser.get(f.sourceUsrUid) ?? 0) + 1);
       const csnByUser = new Map<string, number>();
@@ -692,13 +885,17 @@ export class BiostarService {
         preview: {
           revision: 1,
           users: previewUsers,
-          changedCount: changed,
-          unchangedCount: users.length - changed,
+          changedCount: 0,
+          unchangedCount: users.length,
+          mergeCount: 0,
           credentialCount: { fingerprint: fingerprints.length, card: cards.length, relation: relations.length },
         },
       };
 
-      skipExistingNames(parsed, names);
+      job.original = copyPackage(parsed);
+      skipExistingCredentials(parsed, existing);
+      job.mergeState = Object.fromEntries(parsed.preview.users.filter(u => u.targetUsrUid !== undefined)
+        .map(u => [u.sourceUsrUid, mergeState(existing, u.targetUsrUid!)]));
       job.parsed = parsed;
       job.summary = parsed.summary;
       job.preview = parsed.preview;
@@ -716,10 +913,15 @@ export class BiostarService {
     return job.preview;
   }
 
-  async confirm(jobId: string, revision: number): Promise<ImportJob> {
+  async confirm(jobId: string, revision: number, confirmMerge = false): Promise<ImportJob> {
     const job = this.getJob(jobId);
+    if (job.status !== 'READY') throw new BadRequestException('Pekerjaan tidak siap dikonfirmasi.');
     if (!job.preview || job.preview.revision !== revision) throw new BadRequestException('Revisi preview tidak cocok. Buat preview ulang.');
-    if (!job.parsed?.users.length) throw new BadRequestException('Tidak ada user baru untuk diimpor; semua nama sudah ada di server tujuan.');
+    if (job.preview.users.some(u => u.status === 'Diblokir')) throw new BadRequestException('Impor diblokir: selesaikan seluruh konflik preview.');
+    if (!job.parsed?.users.length) throw new BadRequestException('Tidak ada user baru atau credential baru untuk diimpor; semua user dilewati.');
+    if (job.preview.users.some(u => u.status === 'Digabung') && confirmMerge !== true) throw new BadRequestException('Penggabungan credential memerlukan konfirmasi eksplisit confirmMerge: true.');
+    if (this.lockedTargets.has(job.target)) throw new BadRequestException('Target sedang dipakai pekerjaan impor lain.');
+    job.approvedTargets = job.preview.users.map(u => ({ sourceUsrUid: u.sourceUsrUid, targetUsrId: u.targetUsrId, targetUsrUid: u.targetUsrUid }));
     this.lockedTargets.add(job.target);
     job.revision = revision;
     job.confirmError = null;
@@ -737,19 +939,22 @@ export class BiostarService {
     return job;
   }
 
-  private async fetchExistingIds(pool: sql.ConnectionPool | sql.Transaction): Promise<{ usrIds: Set<string>; crdCsns: Set<string>; names: Set<string> }> {
+  private async fetchExistingIds(pool: sql.ConnectionPool | sql.Transaction): Promise<ExistingData> {
     const usrIds = new Set<string>();
     const crdCsns = new Set<string>();
-    const names = new Set<string>();
     const lock = pool instanceof sql.Transaction ? ' WITH (UPDLOCK, HOLDLOCK)' : '';
-    const usrRes = await pool.request().query(`SELECT USRID, NM FROM dbo.T_USR${lock}`);
-    for (const row of usrRes.recordset) {
-      if (row.USRID != null) usrIds.add(String(row.USRID));
-      if (row.NM != null && row.NM !== '') names.add(String(row.NM));
+    const usrRes = await pool.request().query(`SELECT USRID, NM, USRUID, DEL, ISUSRGR FROM dbo.T_USR${lock}`);
+    for (const row of usrRes.recordset) if (row.USRID != null) usrIds.add(String(row.USRID));
+    const crdRes = await pool.request().query(`SELECT CRDCSN, CRDUID FROM dbo.T_CRD${lock}`);
+    for (const row of crdRes.recordset) if (row.CRDCSN != null && row.CRDCSN !== '') crdCsns.add(String(row.CRDCSN));
+    const fingerprintKeys = new Set<string>();
+    const fpRes = await pool.request().query(`SELECT TMPL0, TMPL1, USRUID, FNGPIDX FROM dbo.T_FNGPTMPL${lock}`);
+    for (const row of fpRes.recordset) {
+      const key = fingerprintKey(row.TMPL0, row.TMPL1);
+      if (key !== null) fingerprintKeys.add(key);
     }
-    const crdRes = await pool.request().query("SELECT CRDCSN FROM dbo.T_CRD WHERE CRDCSN IS NOT NULL AND CRDCSN <> ''");
-    for (const row of crdRes.recordset) if (row.CRDCSN != null) crdCsns.add(String(row.CRDCSN));
-    return { usrIds, crdCsns, names };
+    const relRes = await pool.request().query(`SELECT USRUID, CRDUID, IDX FROM dbo.T_USRCRD${lock}`);
+    return { usrIds, crdCsns, fingerprintKeys, users: usrRes.recordset, cards: crdRes.recordset, fingerprints: fpRes.recordset, relations: relRes.recordset };
   }
 
   private mssqlTypeFor(col: string): sql.ISqlType {
@@ -761,36 +966,54 @@ export class BiostarService {
   async startImport(jobId: string): Promise<void> {
     const job = this.getJob(jobId);
     if (job.status !== 'QUEUED') throw new BadRequestException('Pekerjaan belum dikonfirmasi atau sudah diproses.');
-    if (!job.parsed) throw new BadRequestException('Data paket belum divalidasi. Jalankan parse terlebih dahulu.');
-    const pool = await this.biostarConnect();
-    const tx = new sql.Transaction(pool);
-    await tx.begin();
+    if (!job.parsed || !job.original) throw new BadRequestException('Data paket belum divalidasi. Jalankan parse terlebih dahulu.');
+    if (job.preview?.users.some(u => u.status === 'Diblokir')) throw new BadRequestException('Impor diblokir: selesaikan seluruh konflik preview.');
+    if (!job.approvedTargets) throw new BadRequestException('Pemetaan tujuan belum dikonfirmasi.');
+    this.setStatus(job, 'IMPORTING');
+    let tx: sql.Transaction | undefined;
     try {
+      const pool = await this.biostarConnect();
+      tx = new sql.Transaction(pool);
+      await tx.begin();
       await new sql.Request(tx).query('SET XACT_ABORT ON');
 
-      const { usrIds, crdCsns, names } = await this.fetchExistingIds(tx);
-      skipExistingNames(job.parsed, names);
-      const { users, fingerprints, cards, relations } = job.parsed;
-      if (!users.length) throw new BadRequestException('Tidak ada user baru untuk diimpor; semua nama sudah ada di server tujuan.');
-
-      // Cek konflik USRID seluruh paket sebelum insert apa-apa (PRD §11).
-      const planTargets = users.map(u => u.targetUsrId);
-      const conflictingTargets = [...new Set(planTargets)].filter(t => usrIds.has(t));
-      if (conflictingTargets.length) {
-        throw new BadRequestException(`USRID tujuan sudah dipakai proses lain: ${conflictingTargets.join(', ')}. Buat preview ulang.`);
+      const existing = await this.fetchExistingIds(tx);
+      const checked = copyPackage(job.original);
+      skipExistingCredentials(checked, existing, job.parsed);
+      for (const u of checked.preview.users) {
+        const approved = job.approvedTargets.find(t => t.sourceUsrUid === u.sourceUsrUid);
+        if (!approved || approved.targetUsrUid !== u.targetUsrUid
+          || (u.targetUsrUid !== undefined && (approved.targetUsrId !== u.targetUsrId || job.mergeState?.[u.sourceUsrUid] !== mergeState(existing, u.targetUsrUid)))) {
+          u.status = 'Diblokir';
+          u.reason = 'Pemetaan atau credential user tujuan berubah sejak preview; buat preview dan konfirmasi ulang.';
+        }
       }
-
-      // Cek konflik kartu CSN (PRD §12): blokir seluruh import jika CRDCSN sudah ada di target.
-      const conflictingCards = [...new Set(cards.map(c => c.crdCsn))].filter(cs => crdCsns.has(cs));
-      if (conflictingCards.length) {
-        throw new BadRequestException(`Kartu CSN sudah ada di target, impor diblokir: ${conflictingCards.join(', ')}.`);
+      // Cek konflik USRID user baru sebelum insert apa-apa (PRD §11).
+      for (const u of checked.preview.users) {
+        if (u.targetUsrUid === undefined && u.status !== 'Dilewati' && existing.usrIds.has(u.targetUsrId)) {
+          u.status = 'Diblokir';
+          u.reason = 'USRID tujuan sudah dipakai proses lain. Buat preview ulang.';
+        }
       }
+      checked.preview.changedCount = checked.preview.users.filter(u => u.status === 'Diganti').length;
+      checked.preview.unchangedCount = checked.preview.users.filter(u => u.status === 'Tetap').length;
+      checked.preview.mergeCount = checked.preview.users.filter(u => u.status === 'Digabung').length;
+      for (const u of checked.users) u.status = checked.preview.users.find(p => p.sourceUsrUid === u.sourceUsrUid)!.status;
+      job.parsed = checked;
+      job.preview = checked.preview;
+      if (checked.preview.users.some(u => u.status === 'Diblokir')) throw new BadRequestException('Impor diblokir: konflik atau pemetaan tujuan berubah. Buat preview ulang.');
+      const { users, fingerprints, cards, relations } = checked;
+      if (!users.length) throw new BadRequestException('Tidak ada user baru atau credential baru untuk diimpor; semua user dilewati.');
 
       const usrUidMap = new Map<string, number>();
       const crdUidMap = new Map<string, number>();
 
-      // 1. Insert user (tanpa USRUID; IDENTITY dihasilkan DB).
+      // 1. Merge hanya memakai USRUID yang disetujui; profil target tidak ditulis.
       for (const u of users) {
+        if (u.targetUsrUid !== undefined) {
+          usrUidMap.set(u.sourceUsrUid, u.targetUsrUid);
+          continue;
+        }
         const cols: string[] = [];
         const vals: any[] = [];
         const add = (name: string, val: any) => { if (val !== null && val !== undefined) { cols.push(name); vals.push(val); } };
@@ -876,7 +1099,7 @@ export class BiostarService {
       this.setStatus(job, 'COMMITTED');
       this.logger.log(`Impor paket ${job.packageId} committed ke BioStar target ${job.target}.`);
     } catch (error) {
-      try { await tx.rollback(); } catch { /* rollback gagal, biarkan error utama */ }
+      try { await tx?.rollback(); } catch { /* rollback gagal, biarkan error utama */ }
       this.setStatus(job, 'FAILED');
       this.logger.error(`Impor paket ${job.packageId} gagal: ${error instanceof Error ? error.message : String(error)}`);
       throw error;
