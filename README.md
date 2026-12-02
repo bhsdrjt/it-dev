@@ -7,7 +7,7 @@ Aplikasi web internal untuk tim IT Dev Ops mengelola dan mengirim konfigurasi eq
 - **Tujuan:** satu layar untuk melihat status seluruh PC target (online/offline, latency), memilih truck tanpa lookup lokasi, dan mengirim perubahan `isGenerateCDN` ke PC target dalam beberapa klik — tanpa mengedit konfigurasi PC satu per satu secara manual.
 - **Pengguna:** akun individual dengan role dan permission per menu/aksi. Autentikasi disimpan di database `ITMonitor`, terpisah dari database produksi pada instance SQL Server yang sama.
 - **Stack:** NestJS 12 + TypeScript (backend), React 19 + TypeScript (frontend SPA, di-bundle esbuild), mssql, axios, ping, jsonwebtoken. Node.js 22.13+.
-- **Arsitektur:** browser SPA berkomunikasi ke backend NestJS di port 8080 via HTTP + JWT. Backend baca data referensi dari SQL Server pusat dan mengirim/ambil data konfigurasi langsung ke API lokal di tiap PC target.
+- **Arsitektur:** browser SPA berkomunikasi ke backend NestJS di port 3000 via HTTP + JWT. Backend baca data referensi dari SQL Server pusat dan mengirim/ambil data konfigurasi langsung ke API lokal di tiap PC target.
 - **Penyimpanan:** daftar PC target disimpan di `ITMonitor.dbo.ApiTargets`, memakai `Id INT IDENTITY(1,1)`, `LocationIDs` JSON berurutan, pool SQL auth dan transaksi atomik. Equipment dan lokasi dibaca dari SQL Server (`tabEquipment`, `tabLocation`). Konfigurasi check adalah sumber kebenaran di API tiap PC target, bukan di database pusat.
 - **Tidak ada mode demo atau data produksi buatan.** Semua data berasal dari kredensial `.env`, database, dan PC target nyata.
 
@@ -44,7 +44,7 @@ Verifikasi kontrak terhadap satu PC uji sebelum pemakaian produksi. Jika API lok
    node -e "console.log(require('node:crypto').randomBytes(48).toString('hex'))"
    ```
 
-5. Selesaikan setup auth dan migrasi registry SQL di bawah sebelum menjalankan backend baru. Jalankan `npm start`, lalu buka `http://localhost:8080`. Perintah ini membangun backend/UI sebelum menjalankan server. Untuk menjalankan hasil build tanpa membangun ulang: `npm run serve`.
+5. Selesaikan setup auth dan migrasi registry SQL di bawah sebelum menjalankan backend baru. Jalankan `npm start`, lalu buka `http://localhost:3000`. Perintah ini membangun backend/UI sebelum menjalankan server. Untuk menjalankan hasil build tanpa membangun ulang: `npm run serve`.
 
 Server menolak startup bila variabel wajib kosong. Kredensial asli tidak disertakan. SQL Server tidak harus online saat startup; kegagalan query ditampilkan sebagai HTTP 503 dan koneksi dicoba kembali pada permintaan berikutnya. Jika `ITMonitor` tidak tersedia, login dan request terlindungi ditolak dengan 503; tidak ada fallback akun `.env`.
 

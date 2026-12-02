@@ -97,7 +97,7 @@ IT Dev Ops adalah aplikasi web internal untuk tim IT Dev Ops mengelola dan mengi
 [Browser SPA]
   public/index.html + React (hooks, component-based, di-bundle esbuild)
         |  HTTP + JWT
-[NestJS backend :8080]
+[NestJS backend :3000]
   ├─ AuthController      POST /auth/login
   ├─ ApiController       /apis, /equipments, /locations, /equipment-checks/*  (JwtGuard)
   ├─ PcRegistryService   baca/tulis dbo.ApiTargets (SQL, transaksi)
@@ -138,7 +138,7 @@ Semua endpoint selain `/auth/login` memerlukan `Authorization: Bearer <token>`.
 
 | Variabel | Fungsi | Default |
 |---|---|---|
-| `PORT` | Port server | 8080 |
+| `PORT` | Port server | 3000 |
 | `HOST` | Bind address | 0.0.0.0 |
 | `JWT_SECRET` | Secret token JWT | wajib |
 | `AUTH_USERNAME` / `AUTH_PASSWORD` | Kredensial login | wajib |
