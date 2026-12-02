@@ -350,7 +350,7 @@ export type ImportJob = {
   // Original references retain validation and counts after skipped credentials are filtered.
   original?: ParsedPackage;
   mergeState?: Record<string, string>;
-  approvedTargets?: { sourceUsrUid: string; targetUsrId: string; targetUsrUid?: number }[];
+  approvedTargets?: { sourceUsrUid: string; targetUsrId: string; targetUsrUid?: number; fingerprintConflicts?: FingerprintConflict[] }[];
 };
 
 export type ImportSummary = {
@@ -366,10 +366,14 @@ export type ImportSummary = {
   usersWithoutCredential: number;
 };
 
+type FingerprintConflict = { slot: number; owners: (number | null)[] };
+
 export type PreviewUser = {
+  fingerprintConflicts?: FingerprintConflict[];
   sourceUsrUid: string;
   sourceUsrId: string;
   name: string | null;
+  targetName?: string | null;
   targetUsrId: string;
   targetUsrUid?: number;
   status: 'Tetap' | 'Diganti' | 'Digabung' | 'Diblokir' | 'Dilewati';
@@ -403,7 +407,6 @@ function fingerprintKey(tml0: Buffer | null, tml1: Buffer | null): string | null
 type ExistingData = {
   usrIds: Set<string>;
   crdCsns: Set<string>;
-  fingerprintKeys: Set<string>;
   users: { USRID: string | null; NM: string | null; USRUID: number | null; DEL: string | null; ISUSRGR: string | null }[];
   fingerprints: { USRUID: number | null; FNGPIDX: number | null; TMPL0: Buffer | null; TMPL1: Buffer | null }[];
   cards: { CRDUID: number | null; CRDCSN: string | null }[];
@@ -419,17 +422,109 @@ function copyPackage(parsed: ParsedPackage): ParsedPackage {
     preview: { ...parsed.preview, users: parsed.preview.users.map(u => ({ ...u })) } };
 }
 
-function mergeState(existing: ExistingData, uid: number): string {
-  // ponytail: target card changes require a new preview; fingerprints never participate in merges.
-  const cards = existing.relations.filter(r => r.USRUID === uid)
-    .map(r => JSON.stringify([r.CRDUID, r.IDX, existing.cards.filter(c => c.CRDUID === r.CRDUID).map(c => c.CRDCSN).sort()])).sort();
-  return sha256(Buffer.from(JSON.stringify(cards)));
+function normalizedName(name: string | null): string[] {
+  return Array.from((name ?? '').normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase());
 }
 
-function skipExistingCredentials(parsed: ParsedPackage, existing: ExistingData, previous?: ParsedPackage): void {
-  const { crdCsns, fingerprintKeys } = existing;
+// Levenshtein over Unicode code points; compare integer distance, not rounded percentages.
+function namesMatch(a: string[], b: string[]): boolean {
+  const limit = Math.floor(Math.max(a.length, b.length) * 15 / 100);
+  if (!a.length || !b.length || Math.abs(a.length - b.length) > limit) return false;
+  const row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let diagonal = row[0];
+    let minimum = row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const above = row[j];
+      row[j] = Math.min(above + 1, row[j - 1] + 1, diagonal + Number(a[i - 1] !== b[j - 1]));
+      minimum = Math.min(minimum, row[j]);
+      diagonal = above;
+    }
+    if (minimum > limit) return false;
+  }
+  return row[b.length] <= limit;
+}
+
+function mergeState(existing: ExistingData, uid: number): string {
+  const name = existing.users.find(u => u.USRUID === uid)?.NM;
+  const fingerprints = existing.fingerprints.filter(f => f.USRUID === uid).map(f =>
+    JSON.stringify([f.FNGPIDX, f.TMPL0?.toString('base64') ?? null, f.TMPL1?.toString('base64') ?? null])).sort();
+  const cards = existing.relations.filter(r => r.USRUID === uid)
+    .map(r => JSON.stringify([r.CRDUID, r.IDX, existing.cards.filter(c => c.CRDUID === r.CRDUID).map(c => c.CRDCSN).sort()])).sort();
+  return sha256(Buffer.from(JSON.stringify([name, fingerprints, cards])));
+}
+
+function safeFingerSlot(slot: number | null): slot is number {
+  return slot !== null && Number.isInteger(slot) && slot >= 0 && slot <= 10;
+}
+
+function fingerprintOwners(existing: ExistingData) {
+  const owners = new Map<string, Set<number | null>>();
+  for (const f of existing.fingerprints) {
+    const key = fingerprintKey(f.TMPL0, f.TMPL1);
+    if (key !== null) {
+      if (!owners.has(key)) owners.set(key, new Set());
+      owners.get(key)!.add(validUid(f.USRUID) ? f.USRUID : null);
+    }
+  }
+  return owners;
+}
+
+function sortedOwners(owners: Set<number | null>): (number | null)[] {
+  return [...owners].sort((a, b) => (a ?? 0) - (b ?? 0));
+}
+
+function filterFingerprints(parsed: ParsedPackage, existing: ExistingData, previews: Map<string, PreviewUser>, skipped: Set<string>, owners: ReturnType<typeof fingerprintOwners>) {
+  const slots = new Map<number, Set<number | null>>();
+  for (const f of existing.fingerprints) {
+    if (validUid(f.USRUID)) {
+      if (!slots.has(f.USRUID)) slots.set(f.USRUID, new Set());
+      slots.get(f.USRUID)!.add(f.FNGPIDX);
+    }
+  }
+  const reasons = new Map<string, Set<string>>();
+  const omit = (uid: string, reason: string) => {
+    if (!reasons.has(uid)) reasons.set(uid, new Set());
+    reasons.get(uid)!.add(reason);
+    return false;
+  };
+  const incoming = new Map<string, Set<string>>();
+  const keys = new Map<ImportFingerprint, string>();
+  for (const f of parsed.fingerprints) {
+    const key = fingerprintKey(f.tml0, f.tml1);
+    if (key === null) continue;
+    keys.set(f, key);
+    if (!incoming.has(key)) incoming.set(key, new Set());
+    incoming.get(key)!.add(f.sourceUsrUid);
+  }
+  const retained = new Set<string>();
+  parsed.fingerprints = parsed.fingerprints.filter(f => {
+    const source = f.sourceUsrUid;
+    if (skipped.has(source)) return false;
+    const preview = previews.get(source)!;
+    const uid = preview.targetUsrUid;
+    const key = keys.get(f);
+    if (key === undefined) return uid === undefined || omit(source, 'Template fingerprint kosong.');
+    if (incoming.get(key)!.size > 1) return omit(source, 'Konflik fingerprint: template identik diklaim user lain dalam paket.');
+    const existingOwners = owners.get(key);
+    if (uid !== undefined && existingOwners?.has(uid)) return omit(source, 'Fingerprint identik sudah dimiliki user tujuan.');
+    if (uid === undefined && !existingOwners) return true;
+    const used = uid === undefined ? undefined : slots.get(uid);
+    if (!safeFingerSlot(f.fngpIdx) || used?.has(f.fngpIdx) || (used && [...used].some(s => !safeFingerSlot(s)))) {
+      return omit(source, 'Slot fingerprint (FNGPIDX) terisi atau tidak aman; tidak dipetakan ulang.');
+    }
+    if (retained.has(key)) return omit(source, 'Fingerprint identik berulang dalam paket.');
+    retained.add(key);
+    if (existingOwners) (preview.fingerprintConflicts ??= []).push({ slot: f.fngpIdx, owners: sortedOwners(existingOwners) });
+    return true;
+  });
+  return reasons;
+}
+
+function skipExistingCredentials(parsed: ParsedPackage, existing: ExistingData, previous?: ParsedPackage, owners = fingerprintOwners(existing)): void {
+  const { crdCsns } = existing;
+  const namedTargets = existing.users.map(target => ({ target, name: normalizedName(target.NM) }));
   const skipped = new Set<string>();
-  const nameUsers = new Set<string>();
   const mergeUsers = new Set<string>();
   const occupiedRelations = new Set<ImportRelation>();
   const previews = new Map(parsed.preview.users.map(u => [u.sourceUsrUid, u]));
@@ -450,16 +545,16 @@ function skipExistingCredentials(parsed: ParsedPackage, existing: ExistingData, 
       Object.assign(preview, previous!.preview.users.find(p => p.sourceUsrUid === u.sourceUsrUid));
       continue;
     }
-    // Exact name comparison includes case and spaces; no fuzzy or normalized identity matching.
-    const candidates = u.nm?.trim() ? existing.users.filter(t => t.NM === u.nm) : [];
-    if (candidates.length) nameUsers.add(u.sourceUsrUid);
+    const sourceName = normalizedName(u.nm);
+    const candidates = namedTargets.filter(t => namesMatch(sourceName, t.name)).map(t => t.target);
     if (!u.sourceUsrUid.trim() || !u.sourceUsrId.trim()) {
       skip(u, 'Identitas source_usr_uid/USRID kosong atau tidak valid.');
       continue;
     }
     if (!candidates.length) continue;
     if (candidates.length !== 1) {
-      skip(u, 'Nama sama persis ambigu: lebih dari satu user tujuan.');
+      const examples = candidates.slice(0, 5).map(t => `${t.NM} (USRID ${t.USRID ?? '?'})`).join('; ');
+      skip(u, `Nama ambigu: ${candidates.length} kandidat dengan kemiripan ≥85%: ${examples}${candidates.length > 5 ? '; …' : ''}. Periksa identitas secara manual.`);
       continue;
     }
     const target = candidates[0];
@@ -475,6 +570,7 @@ function skipExistingCredentials(parsed: ParsedPackage, existing: ExistingData, 
     u.targetUsrUid = preview.targetUsrUid = target.USRUID;
     u.targetUsrId = preview.targetUsrId = target.USRID;
     preview.status = 'Digabung';
+    preview.targetName = target.NM;
     mergeUsers.add(u.sourceUsrUid);
     const prior = targets.get(target.USRUID);
     if (prior) {
@@ -496,9 +592,21 @@ function skipExistingCredentials(parsed: ParsedPackage, existing: ExistingData, 
     parsed.cards = parsed.cards.filter(c => previous.cards.includes(c));
   }
   const existingCards = new Set(parsed.cards.filter(c => crdCsns.has(c.crdCsn)).map(c => c.sourceCrdUid));
+  const cardReasons = new Map<string, Set<string>>();
   parsed.relations = parsed.relations.filter(r => {
-    if (skipped.has(r.sourceUsrUid) || existingCards.has(r.sourceCrdUid)) return false;
+    if (skipped.has(r.sourceUsrUid)) return false;
     const uid = previews.get(r.sourceUsrUid)!.targetUsrUid;
+    if (existingCards.has(r.sourceCrdUid)) {
+      if (uid !== undefined) {
+        const csn = cards.get(r.sourceCrdUid)!.crdCsn;
+        const matches = existing.cards.filter(c => c.CRDCSN === csn);
+        const owners = new Set(existing.relations.filter(t => matches.some(c => validUid(c.CRDUID) && c.CRDUID === t.CRDUID)).map(t => t.USRUID));
+        const sameOwner = matches.length === 1 && owners.size === 1 && owners.has(uid);
+        if (!cardReasons.has(r.sourceUsrUid)) cardReasons.set(r.sourceUsrUid, new Set());
+        cardReasons.get(r.sourceUsrUid)!.add(sameOwner ? 'CSN duplikat milik user tujuan.' : 'Konflik CSN: milik user lain atau kepemilikan tidak pasti.');
+      }
+      return false;
+    }
     if (uid !== undefined && existing.relations.some(t => t.USRUID === uid && t.IDX === r.idx)) {
       occupiedRelations.add(r);
       return false;
@@ -527,11 +635,7 @@ function skipExistingCredentials(parsed: ParsedPackage, existing: ExistingData, 
       skip(u, 'Kartu CSN juga dipakai user lain dalam paket.');
     }
   }
-  parsed.fingerprints = parsed.fingerprints.filter(f => {
-    if (skipped.has(f.sourceUsrUid) || nameUsers.has(f.sourceUsrUid)) return false;
-    const key = fingerprintKey(f.tml0, f.tml1);
-    return key === null || !fingerprintKeys.has(key);
-  });
+  const fpReasons = filterFingerprints(parsed, existing, previews, skipped, owners);
   parsed.relations = parsed.relations.filter(r => !skipped.has(r.sourceUsrUid));
   const fpCounts = new Map<string, number>();
   const csnCounts = new Map<string, number>();
@@ -544,16 +648,16 @@ function skipExistingCredentials(parsed: ParsedPackage, existing: ExistingData, 
     const removedFp = u.fingerprintCount - fingerprintCount;
     const removedCsn = u.csnCount - csnCount;
     if (skipped.has(u.sourceUsrUid)) {
-      u.reason = `${u.reason} User beserta seluruh credential dilewati. ${removedFp} fingerprint dilewati${nameUsers.has(u.sourceUsrUid) ? ' karena nama sama persis' : ''}; ${removedCsn} kartu CSN dilewati.`;
+      u.reason = `${u.reason} User beserta seluruh credential dilewati. ${removedFp} fingerprint dilewati; ${removedCsn} kartu CSN dilewati.`;
     } else if (mergeUsers.has(u.sourceUsrUid)) {
-      u.reason = `Nama sama persis; tambah ${csnCount} kartu CSN ke user tujuan tanpa mengubah profil. ${removedFp} fingerprint dilewati karena nama sama persis (tanpa perbandingan template); ${removedCsn} kartu CSN dilewati.`;
+      u.reason = `Satu kandidat nama ≥85%; konfirmasi identitas sebelum menambahkan ${fingerprintCount} fingerprint dan ${csnCount} kartu CSN tanpa mengubah profil. ${removedFp} fingerprint dan ${removedCsn} kartu CSN dilewati.`;
       const occupied = [...occupiedRelations].filter(r => r.sourceUsrUid === u.sourceUsrUid);
       if (occupied.length) u.reason += ` ${occupied.length} relasi dilewati karena IDX kartu ${occupied.map(r => r.idx).join(', ')} tujuan sudah terisi; kartu lama tidak ditimpa.`;
       const existingCount = removedCsn - occupied.length;
       if (existingCount) u.reason += ` ${existingCount} kartu CSN sudah ada di server tujuan atau telah dilewati pada preview; kepemilikan tidak diubah.`;
-      if (!csnCount) {
+      if (!csnCount && !fingerprintCount) {
         skipped.add(u.sourceUsrUid);
-        u.reason += ' Tidak ada kartu CSN baru untuk digabung; user dilewati.';
+        u.reason += ' Tidak ada credential baru untuk digabung; user dilewati.';
       }
     } else if (removedFp || removedCsn) {
       u.reason = `${removedFp} fingerprint identik dan ${removedCsn} kartu CSN sudah ada di server tujuan; credential tersebut dilewati.`;
@@ -562,6 +666,9 @@ function skipExistingCredentials(parsed: ParsedPackage, existing: ExistingData, 
         u.reason += ' Tidak ada credential tersisa; user dilewati.';
       }
     }
+    const reasons = [...fpReasons.get(u.sourceUsrUid) ?? [], ...cardReasons.get(u.sourceUsrUid) ?? []];
+    if (u.fingerprintConflicts?.length) reasons.push('Konflik fingerprint: verifikasi kepemilikan sebelum menyalin template; credential lama tetap pada pemiliknya.');
+    if (reasons.length) u.reason = [u.reason, ...reasons].filter(Boolean).join(' ');
     u.fingerprintCount = fingerprintCount;
     u.csnCount = csnCount;
     if (skipped.has(u.sourceUsrUid)) {
@@ -773,7 +880,8 @@ export class BiostarService {
         if (fngpIdx !== null && ![0,1,2,3,4,5,6,7,8,9,10,255].includes(fngpIdx)) {
           throw new BadRequestException(`fingerprints.csv baris ${r + 2}: FNGPIDX ${fngpIdx} tidak sesuai kontrak (0-10 atau 255).`);
         }
-        const fpKey = `${sourceUsrUid}|${fngpIdx}`;
+        // SQL writes a missing FNGPIDX as slot 0; validate that same slot here.
+        const fpKey = `${sourceUsrUid}|${fngpIdx ?? 0}`;
         if (seenFp.has(fpKey)) throw new BadRequestException(`fingerprints.csv: duplikasi ${fpKey}.`);
         seenFp.add(fpKey);
         const t0Raw = getCell(row, fTml0Idx, 'fingerprints.csv', r + 2);
@@ -913,15 +1021,19 @@ export class BiostarService {
     return job.preview;
   }
 
-  async confirm(jobId: string, revision: number, confirmMerge = false): Promise<ImportJob> {
+  async confirm(jobId: string, revision: number, confirmMerge = false, confirmFingerprintConflicts = false): Promise<ImportJob> {
     const job = this.getJob(jobId);
     if (job.status !== 'READY') throw new BadRequestException('Pekerjaan tidak siap dikonfirmasi.');
     if (!job.preview || job.preview.revision !== revision) throw new BadRequestException('Revisi preview tidak cocok. Buat preview ulang.');
     if (job.preview.users.some(u => u.status === 'Diblokir')) throw new BadRequestException('Impor diblokir: selesaikan seluruh konflik preview.');
     if (!job.parsed?.users.length) throw new BadRequestException('Tidak ada user baru atau credential baru untuk diimpor; semua user dilewati.');
     if (job.preview.users.some(u => u.status === 'Digabung') && confirmMerge !== true) throw new BadRequestException('Penggabungan credential memerlukan konfirmasi eksplisit confirmMerge: true.');
+    if (job.preview.users.some(u => u.fingerprintConflicts?.length) && confirmFingerprintConflicts !== true) {
+      throw new BadRequestException('Verifikasi kepemilikan setiap konflik fingerprint dan beri confirmFingerprintConflicts: true.');
+    }
     if (this.lockedTargets.has(job.target)) throw new BadRequestException('Target sedang dipakai pekerjaan impor lain.');
-    job.approvedTargets = job.preview.users.map(u => ({ sourceUsrUid: u.sourceUsrUid, targetUsrId: u.targetUsrId, targetUsrUid: u.targetUsrUid }));
+    job.approvedTargets = job.preview.users.map(u => ({ sourceUsrUid: u.sourceUsrUid, targetUsrId: u.targetUsrId, targetUsrUid: u.targetUsrUid,
+      fingerprintConflicts: u.fingerprintConflicts?.map(c => ({ slot: c.slot, owners: [...c.owners] })) }));
     this.lockedTargets.add(job.target);
     job.revision = revision;
     job.confirmError = null;
@@ -947,14 +1059,9 @@ export class BiostarService {
     for (const row of usrRes.recordset) if (row.USRID != null) usrIds.add(String(row.USRID));
     const crdRes = await pool.request().query(`SELECT CRDCSN, CRDUID FROM dbo.T_CRD${lock}`);
     for (const row of crdRes.recordset) if (row.CRDCSN != null && row.CRDCSN !== '') crdCsns.add(String(row.CRDCSN));
-    const fingerprintKeys = new Set<string>();
     const fpRes = await pool.request().query(`SELECT TMPL0, TMPL1, USRUID, FNGPIDX FROM dbo.T_FNGPTMPL${lock}`);
-    for (const row of fpRes.recordset) {
-      const key = fingerprintKey(row.TMPL0, row.TMPL1);
-      if (key !== null) fingerprintKeys.add(key);
-    }
     const relRes = await pool.request().query(`SELECT USRUID, CRDUID, IDX FROM dbo.T_USRCRD${lock}`);
-    return { usrIds, crdCsns, fingerprintKeys, users: usrRes.recordset, cards: crdRes.recordset, fingerprints: fpRes.recordset, relations: relRes.recordset };
+    return { usrIds, crdCsns, users: usrRes.recordset, cards: crdRes.recordset, fingerprints: fpRes.recordset, relations: relRes.recordset };
   }
 
   private mssqlTypeFor(col: string): sql.ISqlType {
@@ -971,6 +1078,7 @@ export class BiostarService {
     if (!job.approvedTargets) throw new BadRequestException('Pemetaan tujuan belum dikonfirmasi.');
     this.setStatus(job, 'IMPORTING');
     let tx: sql.Transaction | undefined;
+    let failureStatus: JobStatus = 'FAILED';
     try {
       const pool = await this.biostarConnect();
       tx = new sql.Transaction(pool);
@@ -979,11 +1087,29 @@ export class BiostarService {
 
       const existing = await this.fetchExistingIds(tx);
       const checked = copyPackage(job.original);
-      skipExistingCredentials(checked, existing, job.parsed);
+      const owners = fingerprintOwners(existing);
+      skipExistingCredentials(checked, existing, job.parsed, owners);
+      const approvals = new Map(job.approvedTargets.map(t => [t.sourceUsrUid, t]));
+      // Check the approved rows, not just rows surviving today's slot/identity filters.
+      const changedConflicts = new Set<string>();
+      for (const f of job.parsed.fingerprints) {
+        const approved = approvals.get(f.sourceUsrUid);
+        const key = fingerprintKey(f.tml0, f.tml1);
+        const found = key === null ? undefined : owners.get(key);
+        const current = found && !(approved?.targetUsrUid !== undefined && found.has(approved.targetUsrUid)) ? sortedOwners(found) : [];
+        const prior = approved?.fingerprintConflicts?.find(c => c.slot === f.fngpIdx)?.owners ?? [];
+        if (current.length !== prior.length || current.some((owner, i) => owner !== prior[i])) changedConflicts.add(f.sourceUsrUid);
+      }
       for (const u of checked.preview.users) {
-        const approved = job.approvedTargets.find(t => t.sourceUsrUid === u.sourceUsrUid);
-        if (!approved || approved.targetUsrUid !== u.targetUsrUid
-          || (u.targetUsrUid !== undefined && (approved.targetUsrId !== u.targetUsrId || job.mergeState?.[u.sourceUsrUid] !== mergeState(existing, u.targetUsrUid)))) {
+        // Recomputed name matches may disappear, become ambiguous or point at another account.
+        // Never turn an approved new user into a merge (or vice versa) without a new preview.
+        const approved = approvals.get(u.sourceUsrUid);
+        if (changedConflicts.has(u.sourceUsrUid)) {
+          u.status = 'Diblokir';
+          u.reason = 'Konflik kepemilikan fingerprint berubah; buat preview dan verifikasi ulang.';
+        } else if (!approved || approved.targetUsrUid !== u.targetUsrUid
+          || ((u.status !== 'Dilewati' || u.targetUsrUid !== undefined) && approved.targetUsrId !== u.targetUsrId)
+          || (u.targetUsrUid !== undefined && job.mergeState?.[u.sourceUsrUid] !== mergeState(existing, u.targetUsrUid))) {
           u.status = 'Diblokir';
           u.reason = 'Pemetaan atau credential user tujuan berubah sejak preview; buat preview dan konfirmasi ulang.';
         }
@@ -1001,7 +1127,10 @@ export class BiostarService {
       for (const u of checked.users) u.status = checked.preview.users.find(p => p.sourceUsrUid === u.sourceUsrUid)!.status;
       job.parsed = checked;
       job.preview = checked.preview;
-      if (checked.preview.users.some(u => u.status === 'Diblokir')) throw new BadRequestException('Impor diblokir: konflik atau pemetaan tujuan berubah. Buat preview ulang.');
+      if (checked.preview.users.some(u => u.status === 'Diblokir')) {
+        failureStatus = 'PREVIEW_STALE';
+        throw new BadRequestException('Impor diblokir: konflik atau pemetaan tujuan berubah. Buat preview ulang.');
+      }
       const { users, fingerprints, cards, relations } = checked;
       if (!users.length) throw new BadRequestException('Tidak ada user baru atau credential baru untuk diimpor; semua user dilewati.');
 
@@ -1100,7 +1229,7 @@ export class BiostarService {
       this.logger.log(`Impor paket ${job.packageId} committed ke BioStar target ${job.target}.`);
     } catch (error) {
       try { await tx?.rollback(); } catch { /* rollback gagal, biarkan error utama */ }
-      this.setStatus(job, 'FAILED');
+      this.setStatus(job, failureStatus);
       this.logger.error(`Impor paket ${job.packageId} gagal: ${error instanceof Error ? error.message : String(error)}`);
       throw error;
     } finally {

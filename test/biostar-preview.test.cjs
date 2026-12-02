@@ -158,16 +158,24 @@ async function withTransaction(target, run) {
   }
 }
 
-test('unique exact name merges only new CSN into confirmed target UID without changing profile or fingerprints', async () => {
-  const { service, job, target } = await parseMerge();
+test('unique 85% name match merges new fingerprint and CSN into confirmed target UID only', async () => {
+  const target = mergeTarget();
+  target.users[0].NM = 'abcdefghijklmnopqrst';
+  target.users.push({ ...target.users[0], NM: 'Unrelated', USRID: '901', USRUID: 91 });
+  const { service, job } = await parseMerge(target, {
+    ...mergeFiles,
+    'users.csv': 'source_usr_uid,USRID,NM\n1006,4,ABCDEFGHIJKLMNOPQXYZ\n', // 17 of 20 characters match after normalization
+    'fingerprints.csv': mergeFiles['fingerprints.csv'].replace('1006,0,N', '1006,2,N'), // identical pair, different index
+  });
   const preview = job.preview.users[0];
   assert.equal(preview.status, 'Digabung');
   assert.equal(preview.targetUsrId, '900');
   assert.equal(preview.targetUsrUid, 90);
+  assert.equal(preview.targetName, target.users[0].NM);
   assert.equal(job.preview.mergeCount, 1);
   assert.equal(job.preview.changedCount + job.preview.unchangedCount, 0);
-  assert.deepEqual(job.preview.credentialCount, { fingerprint: 0, card: 1, relation: 1 });
-  assert.deepEqual(job.parsed.fingerprints, []);
+  assert.deepEqual(job.preview.credentialCount, { fingerprint: 1, card: 1, relation: 1 });
+  assert.deepEqual(job.parsed.fingerprints.map(f => f.fngpIdx), [1]);
   assert.deepEqual(job.parsed.cards.map(c => c.crdCsn), ['NEW']);
   assert.equal(job.summary.fingerprintCount, 2);
   await assert.rejects(service.confirm(job.id, 1), /konfirmasi|persetujuan/i);
@@ -176,47 +184,38 @@ test('unique exact name merges only new CSN into confirmed target UID without ch
   await withTransaction(target, async state => {
     await service.startImport(job.id);
     assert.ok(state.committed && !state.rolledBack);
-    assert.equal(state.inserts.length, 2);
+    assert.equal(state.inserts.length, 3);
     assert.ok(!state.inserts.some(i => i.text.startsWith('INSERT INTO dbo.T_USR (')));
-    assert.ok(!state.inserts.some(i => i.text.startsWith('INSERT INTO dbo.T_FNGPTMPL')));
+    const fp = state.inserts.find(i => i.text.startsWith('INSERT INTO dbo.T_FNGPTMPL')).params;
+    assert.deepEqual([fp.usrUid, fp.fngpIdx, fp.tml0.toString(), fp.tml1.toString()], [90, 1, 'c', 'd']);
     assert.equal(state.inserts.find(i => i.text.startsWith('INSERT INTO dbo.T_USRCRD')).params.usrUid, 90);
     assert.equal(state.inserts.find(i => i.text.startsWith('INSERT INTO dbo.T_CRD')).params.crdCsn, 'NEW');
   });
 });
 
-test('exact name skips all fingerprints including new, identical, foreign, empty, null and unknown slots', async () => {
+test('below 85% creates a new user instead of merging credentials', async () => {
   const target = mergeTarget();
-  target.fingerprints.push(
-    { USRUID: 90, FNGPIDX: 1, TMPL0: Buffer.from('x'), TMPL1: Buffer.from('y') },
-    { USRUID: 91, FNGPIDX: 2, TMPL0: Buffer.from('e'), TMPL1: Buffer.from('f') },
-    { ...target.fingerprints[0], USRUID: 91 },
-  );
-  const { service, job } = await parseMerge(target, {
+  target.users[0].NM = 'abcdefghijklm';
+  const { job } = await parseMerge(target, {
     ...mergeFiles,
-    'fingerprints.csv': mergeFiles['fingerprints.csv']
-      + '1006,2,N,ZQ==,Zg==,,\n' // foreign template
-      + '1006,3,N,Zw==,aA==,,\n' // entirely new template and slot
-      + '1006,4,N,,,,\n' // empty templates
-      + '1006,5,N,\\N,\\N,,\n' // null templates
-      + '1006,\\N,N,aQ==,ag==,,\n' // null slot
-      + '1006,255,N,aw==,bA==,,\n', // unknown slot
+    'users.csv': 'source_usr_uid,USRID,NM\n1006,4,abcdefghijkxy\n', // 11/13 rounds to 85% but is below threshold
   });
-  assert.equal(job.status, 'READY');
+  assert.equal(job.preview.users[0].status, 'Tetap');
+  assert.equal(job.preview.users[0].targetUsrId, '4');
+  assert.equal(job.preview.mergeCount, 0);
+});
+
+test('new fingerprint alone on a free index is enough to merge', async () => {
+  const { service, job, target } = await parseMerge(mergeTarget(), { 'fingerprints.csv': mergeFiles['fingerprints.csv'] });
   assert.equal(job.preview.users[0].status, 'Digabung');
-  assert.equal(job.summary.fingerprintCount, 8);
-  assert.equal(job.preview.users[0].fingerprintCount, 0);
-  assert.match(job.preview.users[0].reason, /8 fingerprint dilewati/);
-  assert.match(job.preview.users[0].reason, /tanpa perbandingan template/);
-  assert.deepEqual(job.preview.credentialCount, { fingerprint: 0, card: 1, relation: 1 });
-  assert.deepEqual(job.parsed.fingerprints, []);
+  assert.deepEqual(job.preview.credentialCount, { fingerprint: 1, card: 0, relation: 0 });
   await service.confirm(job.id, 1, true);
   await withTransaction(target, async state => {
     await service.startImport(job.id);
     assert.ok(state.committed && !state.rolledBack);
-    assert.equal(state.inserts.length, 2);
-    assert.ok(!state.inserts.some(i => /dbo\.(T_USR|T_FNGPTMPL)\s*\(/.test(i.text)));
-    assert.equal(state.inserts.find(i => i.text.startsWith('INSERT INTO dbo.T_CRD')).params.crdCsn, 'NEW');
-    assert.equal(state.inserts.find(i => i.text.startsWith('INSERT INTO dbo.T_USRCRD')).params.usrUid, 90);
+    assert.equal(state.inserts.length, 1);
+    assert.match(state.inserts[0].text, /^INSERT INTO dbo.T_FNGPTMPL/);
+    assert.equal(state.inserts[0].params.usrUid, 90);
   });
 });
 
@@ -242,21 +241,114 @@ test('all four occupied fingerprint slots skip user without blocking other users
   });
 });
 
-test('foreign fingerprint ownership does not block card-only merge or transfer fingerprints', async () => {
+test('merge and foreign fingerprint need separate approvals; duplicate and occupied slots stay skipped', async () => {
   const target = mergeTarget();
   target.fingerprints.push(
-    { USRUID: 90, FNGPIDX: 1, TMPL0: Buffer.from('x'), TMPL1: Buffer.from('y') },
     { USRUID: 91, FNGPIDX: 3, TMPL0: Buffer.from('c'), TMPL1: Buffer.from('d') },
+    { USRUID: 91, FNGPIDX: 4, TMPL0: Buffer.from('e'), TMPL1: Buffer.from('f') },
   );
-  const { service, job } = await parseMerge(target);
+  const { service, job } = await parseMerge(target, {
+    ...mergeFiles,
+    'fingerprints.csv': mergeFiles['fingerprints.csv'].replace('1006,0,N', '1006,2,N') + '1006,0,N,ZQ==,Zg==,,\n',
+  });
   assert.equal(job.preview.users[0].status, 'Digabung');
-  assert.deepEqual(job.parsed.fingerprints, []);
-  await service.confirm(job.id, 1, true);
+  assert.deepEqual(job.preview.users[0].fingerprintConflicts, [{ slot: 1, owners: [91] }]);
+  assert.deepEqual(job.parsed.fingerprints.map(f => f.fngpIdx), [1]);
+  await assert.rejects(service.confirm(job.id, 1, true));
+  await assert.rejects(service.confirm(job.id, 1, false, true));
+  await service.confirm(job.id, 1, true, true);
   await withTransaction(target, async state => {
     await service.startImport(job.id);
-    assert.equal(state.inserts.length, 2);
-    assert.ok(!state.inserts.some(i => i.text.includes('T_FNGPTMPL')));
+    assert.equal(state.inserts.length, 3);
+    const fps = state.inserts.filter(i => i.text.includes('T_FNGPTMPL'));
+    assert.deepEqual(fps.map(i => [i.params.usrUid, i.params.fngpIdx, i.params.tml0.toString()]), [[90, 1, 'c']]);
     assert.ok(state.committed && !state.rolledBack);
+  });
+});
+
+function parseHendra(overrides = {}) {
+  const target = mergeTarget();
+  target.users[0].USRID = '4';
+  target.fingerprints.push({ USRUID: null, FNGPIDX: 7, TMPL0: Buffer.from('c'), TMPL1: Buffer.from('d') });
+  return parseMerge(target, {
+    ...mergeFiles,
+    'users.csv': 'source_usr_uid,USRID,NM\n1006,4,Hendra\n',
+    'cards.csv': mergeFiles['cards.csv'].replace('10,0,EXISTING,,,\n', ''),
+    'user_cards.csv': mergeFiles['user_cards.csv'].replace('1006,10,0,,,,,,\n', ''),
+    ...overrides,
+  });
+}
+
+test('verified Hendra conflicts insert both fingerprints and card under new Diganti user only', async () => {
+  const { service, job, target } = await parseHendra();
+  const [u] = job.preview.users;
+  assert.deepEqual([u.status, u.targetUsrId, u.fingerprintCount, u.csnCount], ['Diganti', '40001', 2, 1]);
+  assert.deepEqual(u.fingerprintConflicts, [{ slot: 0, owners: [90] }, { slot: 1, owners: [null] }]);
+  assert.deepEqual(job.preview.credentialCount, { fingerprint: 2, card: 1, relation: 1 });
+  await assert.rejects(service.confirm(job.id, 1, true));
+  for (const invalid of [false, 'true', 1, null, {}]) await assert.rejects(service.confirm(job.id, 1, false, invalid));
+  assert.equal(job.status, 'READY');
+  await service.confirm(job.id, 1, false, true);
+  await withTransaction(target, async state => {
+    await service.startImport(job.id);
+    const inserted = table => state.inserts.filter(i => i.text.startsWith(`INSERT INTO dbo.${table}(`) || i.text.startsWith(`INSERT INTO dbo.${table} (`));
+    const [user] = inserted('T_USR');
+    assert.deepEqual([user.params.u0, user.params.u1], ['40001', 'Hendra']);
+    const uid = 201 + state.inserts.indexOf(user);
+    assert.deepEqual(inserted('T_FNGPTMPL').map(({ params: p }) => [p.usrUid, p.fngpIdx, p.tml0.toString(), p.tml1.toString()]), [[uid, 0, 'a', 'b'], [uid, 1, 'c', 'd']]);
+    const [card] = inserted('T_CRD');
+    assert.equal(card.params.crdCsn, 'NEW');
+    const [rel] = inserted('T_USRCRD');
+    assert.deepEqual([rel.params.usrUid, rel.params.crdUid], [uid, 201 + state.inserts.indexOf(card)]);
+    assert.equal(state.inserts.length, 5);
+    assert.ok(state.committed && !state.rolledBack);
+  });
+});
+
+for (const [label, mutate] of [
+  ['owner sets swap slots', fps => { [fps[0].USRUID, fps[1].USRUID] = [fps[1].USRUID, fps[0].USRUID]; }],
+  ['another owner added', fps => fps.push({ ...fps[0], USRUID: 92 })],
+  ['unknown owner resolved', fps => { fps[1].USRUID = 92; }],
+  ['conflict disappears', fps => fps.pop()],
+]) test(`Hendra approval invalid after ${label}; no writes`, async () => {
+  const { service, job, target } = await parseHendra();
+  await service.confirm(job.id, 1, false, true);
+  mutate(target.fingerprints);
+  await withTransaction(target, async state => {
+    await assert.rejects(service.startImport(job.id), /preview/i);
+    assert.equal(state.inserts.length, 0);
+    assert.ok(state.rolledBack && !state.committed);
+  });
+});
+
+test('verified conflicts do not grant blanket approval for other slots', async () => {
+  const { service, job, target } = await parseHendra({
+    'fingerprints.csv': mergeFiles['fingerprints.csv'] + '1006,2,N,ZQ==,Zg==,,\n',
+  });
+  await service.confirm(job.id, 1, false, true);
+  target.fingerprints.push({ USRUID: 90, FNGPIDX: 2, TMPL0: Buffer.from('e'), TMPL1: Buffer.from('f') });
+  await withTransaction(target, async state => {
+    await assert.rejects(service.startImport(job.id), /preview/i);
+    assert.equal(state.inserts.length, 0);
+    assert.ok(state.rolledBack && !state.committed);
+  });
+});
+
+test('verification cannot override two package users claiming same template pair', async () => {
+  const target = mergeTarget();
+  target.fingerprints.push({ USRUID: 90, FNGPIDX: 1, TMPL0: Buffer.from('c'), TMPL1: Buffer.from('d') });
+  const { service, job } = await parseMerge(target, {
+    ...mergeFiles,
+    'users.csv': 'source_usr_uid,USRID,NM\n1006,4,Hendra\n1007,5,Other\n',
+    'fingerprints.csv': mergeFiles['fingerprints.csv'] + '1007,2,N,YQ==,Yg==,,\n',
+  });
+  assert.deepEqual(job.preview.users.map(u => u.fingerprintConflicts ?? []), [[{ slot: 1, owners: [90] }], []]);
+  await service.confirm(job.id, 1, false, true);
+  await withTransaction(target, async state => {
+    await service.startImport(job.id);
+    const fps = state.inserts.filter(i => i.text.includes('T_FNGPTMPL'));
+    assert.deepEqual(fps.map(i => i.params.tml0.toString()), ['c']);
+    assert.ok(state.committed);
   });
 });
 
@@ -273,19 +365,19 @@ test('mixed new and merged users preserve credential identity mapping', async ()
     await service.startImport(job.id);
     assert.equal(state.inserts.filter(i => i.text.startsWith('INSERT INTO dbo.T_USR (')).length, 1);
     const fps = state.inserts.filter(i => i.text.startsWith('INSERT INTO dbo.T_FNGPTMPL'));
-    assert.equal(fps.length, 1);
-    assert.equal(fps[0].params.tml0.toString(), 'e');
+    assert.equal(fps.length, 2);
+    const owner = template => fps.find(fp => fp.params.tml0.toString() === template).params.usrUid;
     const userInsert = state.inserts.findIndex(i => i.text.startsWith('INSERT INTO dbo.T_USR ('));
-    assert.equal(fps[0].params.usrUid, 201 + userInsert);
-    assert.notEqual(fps[0].params.usrUid, 90);
+    assert.equal(owner('e'), 201 + userInsert);
+    assert.equal(owner('c'), 90);
     assert.equal(state.inserts.find(i => i.text.startsWith('INSERT INTO dbo.T_USRCRD')).params.usrUid, 90);
     assert.ok(state.committed);
   });
 });
 
-test('exact name matching preserves case/spaces; existing user with no new credentials skips', async () => {
+test('normalized name matches; existing owner with only duplicate credentials skips', async () => {
   const { job } = await parseMerge(mergeTarget(), {
-    'users.csv': 'source_usr_uid,USRID,NM\n1,4,Fixture\n2,5,fixture\n3,6,Fixture \n',
+    'users.csv': 'source_usr_uid,USRID,NM\n1,4, fIXtURe \n2,5,Other\n3,6,Third\n',
     'fingerprints.csv': 'source_usr_uid,FNGPIDX,DUR,TMPL0,TMPL1,CHS,LSTMOD\n1,7,N,YQ==,Yg==,,\n',
     'cards.csv': mergeFiles['cards.csv'].replace('11,0,NEW,,,\n', ''),
     'user_cards.csv': 'source_usr_uid,source_crd_uid,IDX,ISSDDT,EXPDT,ISSDCNT,CRDMSK,PRDSTDT,PRDEDDT\n1,10,7,,,,,,\n',
@@ -300,7 +392,7 @@ test('exact name matching preserves case/spaces; existing user with no new crede
 });
 
 for (const [label, mutate] of [
-  ['ambiguous name', t => t.users.push({ ...t.users[0], USRUID: 91, USRID: '901' })],
+  ['ambiguous name despite exact match', t => t.users.push({ ...t.users[0], NM: 'Fixtura', USRUID: 91, USRID: '901' })],
   ['inactive user', t => { t.users[0].DEL = 'Y'; }],
   ['group user', t => { t.users[0].ISUSRGR = 'Y'; }],
   ['invalid identity', t => { t.users[0].USRUID = null; }],
@@ -362,7 +454,9 @@ for (const [label, mutate] of [
   const target = mergeTarget();
   mutate(target);
   const before = structuredClone(target);
-  const { service, job } = await parseMerge(target);
+  const { service, job } = await parseMerge(target, {
+    'cards.csv': mergeFiles['cards.csv'], 'user_cards.csv': mergeFiles['user_cards.csv'],
+  });
   assert.equal(job.status, 'READY');
   assert.equal(job.preview.users[0].status, 'Digabung');
   assert.deepEqual(job.parsed.cards.map(c => c.crdCsn), ['NEW']);
@@ -389,7 +483,6 @@ test('occupied card IDX skips that card and relation while preserving another ne
   target.relations.push({ USRUID: 90, CRDUID: 81, CRDCSN: 'OTHER', IDX: 1 });
   target.cards.push({ CRDUID: 81, CRDCSN: 'OTHER' });
   const { service, job } = await parseMerge(target, {
-    ...mergeFiles,
     'cards.csv': mergeFiles['cards.csv'] + '12,0,SAFE,,,\n',
     'user_cards.csv': mergeFiles['user_cards.csv'] + '1006,12,2,,,,,,\n',
   });
@@ -414,7 +507,8 @@ for (const [label, mutate] of [
   ['target UID changed', t => { t.users[0].USRUID = 91; }],
   ['target USRID changed', t => { t.users[0].USRID = '901'; }],
   ['target removed', t => { t.users = []; }],
-  ['target renamed', t => { t.users[0].NM = 'Renamed'; }],
+  ['target renamed below threshold', t => { t.users[0].NM = 'Renamed'; }],
+  ['target renamed but still above threshold', t => { t.users[0].NM = 'Fixtura'; }],
   ['target deactivated', t => { t.users[0].DEL = 'Y'; }],
   ['name became ambiguous', t => t.users.push({ ...t.users[0], USRUID: 91, USRID: '901' })],
   ['previously skipped CSN moved', t => { t.relations[0].USRUID = 91; }],
@@ -433,8 +527,10 @@ for (const [label, mutate] of [
     t.cards.push({ CRDUID: 81, CRDCSN: 'OTHER' });
     t.relations.push({ USRUID: 90, CRDUID: 81, CRDCSN: 'OTHER', IDX: 1 });
   }],
-]) test(`transaction refuses stale merge: ${label}`, async () => {
-  const { service, job, target } = await parseMerge();
+]) test(`transaction refuses stale card merge: ${label}`, async () => {
+  const { service, job, target } = await parseMerge(mergeTarget(), {
+    'cards.csv': mergeFiles['cards.csv'], 'user_cards.csv': mergeFiles['user_cards.csv'],
+  });
   await service.confirm(job.id, 1, true);
   mutate(target);
   await withTransaction(target, async state => {
@@ -464,12 +560,13 @@ test('controller validates explicit merge confirmation boolean', async () => {
   biostarService.confirm = async (...args) => { calls.push(args); return {}; };
   try {
     const controller = new BiostarImportController();
-    for (const confirmMerge of ['true', 1, null, {}]) {
-      await assert.rejects(controller.confirm('fixture', { revision: 1, confirmMerge }));
+    for (const field of ['confirmMerge', 'confirmFingerprintConflicts']) {
+      for (const invalid of ['true', 1, null, {}]) await assert.rejects(controller.confirm('fixture', { revision: 1, [field]: invalid }));
     }
     assert.equal(calls.length, 0);
     await controller.confirm('fixture', { revision: 1, confirmMerge: true });
-    assert.deepEqual(calls[0], ['fixture', 1, true]);
+    await controller.confirm('fixture', { revision: 1, confirmFingerprintConflicts: true });
+    assert.deepEqual(calls, [['fixture', 1, true, false], ['fixture', 1, false, true]]);
   } finally { biostarService.confirm = original; }
 });
 
@@ -493,29 +590,34 @@ test('new user cannot become an unapproved merge during execution', async () => 
 for (const [label, mutate] of [
   ['same-owner duplicate added', t => t.fingerprints.push({ USRUID: 90, FNGPIDX: 1, TMPL0: Buffer.from('c'), TMPL1: Buffer.from('d') })],
   ['previously skipped fingerprint moved', t => { t.fingerprints[0].USRUID = 91; }],
-  ['new fingerprint appeared on foreign user', t => t.fingerprints.push({ USRUID: 91, FNGPIDX: 1, TMPL0: Buffer.from('c'), TMPL1: Buffer.from('d') })],
   ['fingerprint slot occupied late', t => t.fingerprints.push({ USRUID: 90, FNGPIDX: 1, TMPL0: Buffer.from('x'), TMPL1: Buffer.from('y') })],
   ['existing template changed', t => { t.fingerprints[0].TMPL0 = Buffer.from('changed'); }],
   ['all fingerprints removed', t => { t.fingerprints = []; }],
-]) test(`target fingerprint changes do not invalidate approved card merge: ${label}`, async () => {
+]) test(`matched owner fingerprint changes invalidate approved merge: ${label}`, async () => {
   const { service, job, target } = await parseMerge();
   await service.confirm(job.id, 1, true);
   mutate(target);
   await withTransaction(target, async state => {
-    await service.startImport(job.id);
-    assert.ok(state.committed && !state.rolledBack);
-    assert.equal(job.status, 'COMMITTED');
-    assert.deepEqual(job.parsed.fingerprints, []);
-    assert.equal(state.inserts.length, 2);
-    assert.ok(!state.inserts.some(i => i.text.includes('T_FNGPTMPL')));
-    assert.equal(state.inserts.find(i => i.text.startsWith('INSERT INTO dbo.T_CRD')).params.crdCsn, 'NEW');
-    assert.equal(state.inserts.find(i => i.text.startsWith('INSERT INTO dbo.T_USRCRD')).params.usrUid, 90);
+    await assert.rejects(service.startImport(job.id), /preview ulang/i);
+    assert.equal(state.inserts.length, 0);
+    assert.ok(state.rolledBack && !state.committed);
+  });
+});
+
+test('foreign fingerprint appearing after confirmation blocks even safe CSN before writes', async () => {
+  const { service, job, target } = await parseMerge();
+  await service.confirm(job.id, 1, true);
+  target.fingerprints.push({ USRUID: 91, FNGPIDX: 1, TMPL0: Buffer.from('c'), TMPL1: Buffer.from('d') });
+  await withTransaction(target, async state => {
+    await assert.rejects(service.startImport(job.id), /preview/i);
+    assert.equal(state.inserts.length, 0);
+    assert.ok(state.rolledBack && !state.committed);
   });
 });
 
 test('multiple source users mapping to one target skip both whole users; safe user retains shared card', async () => {
   const { service, job, target } = await parseMerge(mergeTarget(), {
-    'users.csv': 'source_usr_uid,USRID,NM\n1,4,Fixture\n2,5,Fixture\n3,6,Other\n',
+    'users.csv': 'source_usr_uid,USRID,NM\n1,4,Fixture\n2,5,Fixtura\n3,6,Other\n',
     'fingerprints.csv': 'source_usr_uid,FNGPIDX,DUR,TMPL0,TMPL1,CHS,LSTMOD\n1,1,N,Yw==,ZA==,,\n2,2,N,ZQ==,Zg==,,\n',
     'cards.csv': 'source_crd_uid,CRDTYPUID,CRDCSN,ASMUID,WGDFMUID,WGDFMTVER\n10,0,SHARED,,,\n11,0,UNSAFE_ONLY,,,\n',
     'user_cards.csv': 'source_usr_uid,source_crd_uid,IDX,ISSDDT,EXPDT,ISSDCNT,CRDMSK,PRDSTDT,PRDEDDT\n1,10,1,,,,,,\n2,11,2,,,,,,\n3,10,0,,,,,,\n',
@@ -560,90 +662,26 @@ for (const idx of ['0', '\\N', '255']) test(`all skipped fingerprints leave READ
   });
 });
 
-test('existing credentials skip individually in preview and transactional recheck; remaining credentials import', async () => {
-  const sql = require('mssql');
-  const zip = packageZip(null, {
-    'users.csv': 'source_usr_uid,USRID,NM\n1,4,Conflict\n2,5,Shared conflict\n3,6,Late conflict\n4,7,New\n',
-    'fingerprints.csv': 'source_usr_uid,FNGPIDX,DUR,TMPL0,TMPL1,CHS,LSTMOD\n1,0,N,YQ==,Yg==,,\n1,1,N,Yw==,ZA==,,\n3,0,N,ZQ==,Zg==,,\n4,0,N,Zw==,aA==,,\n',
-    'cards.csv': 'source_crd_uid,CRDTYPUID,CRDCSN,ASMUID,WGDFMUID,WGDFMTVER\n10,0,1553674316174080,,,\n11,0,EXTRA,,,\n12,0,LATE,,,\n13,0,NEW,,,\n',
-    'user_cards.csv': 'source_usr_uid,source_crd_uid,IDX,ISSDDT,EXPDT,ISSDCNT,CRDMSK,PRDSTDT,PRDEDDT\n1,10,0,,,,,,\n1,11,1,,,,,,\n2,10,0,,,,,,\n3,12,0,,,,,,\n4,13,0,,,,,,\n',
+test('existing and late CSNs skip individually; other new users retain credentials', async () => {
+  const target = mergeTarget();
+  const { service, job } = await parseMerge(target, {
+    ...mergeFiles,
+    'users.csv': 'source_usr_uid,USRID,NM\n1006,4,Hendra\n1007,5,Shared\n1008,6,Late\n',
+    'cards.csv': mergeFiles['cards.csv'] + '12,0,LATE,,,\n',
+    'user_cards.csv': mergeFiles['user_cards.csv'] + '1007,10,0,,,,,,\n1008,12,0,,,,,,\n',
   });
-  const service = new BiostarService();
-  service.biostarConnect = async () => ({ request: () => ({ query: async text => ({
-    recordset: text.startsWith('SELECT CRDCSN') ? [{ CRDCSN: '1553674316174080' }]
-      : text.startsWith('SELECT TMPL0') ? [{ TMPL0: Buffer.from('a'), TMPL1: Buffer.from('b') }] : [],
-  }) }) });
-  const job = service.createJob('fixture', 'fixture-target');
-  await service.parsePackage(job.id, zip);
-  assert.deepEqual(job.preview.users.map(u => u.status), ['Tetap', 'Dilewati', 'Tetap', 'Tetap']);
-  assert.equal(job.preview.users[0].targetUsrId, '4');
-  assert.match(job.preview.users[0].reason, /1 fingerprint identik dan 1 kartu CSN/);
-  assert.match(job.preview.users[1].reason, /Tidak ada credential tersisa/);
-  assert.deepEqual(job.preview.users.map(u => [u.fingerprintCount, u.csnCount]), [[1, 1], [0, 0], [1, 1], [1, 1]]);
-  assert.deepEqual(job.parsed.users.map(u => u.sourceUsrUid), ['1', '3', '4']);
-  assert.deepEqual(job.parsed.fingerprints.map(f => [f.sourceUsrUid, f.fngpIdx]), [['1', 1], ['3', 0], ['4', 0]]);
-  assert.deepEqual(job.parsed.cards.map(c => c.crdCsn), ['EXTRA', 'LATE', 'NEW']);
-  assert.deepEqual(job.parsed.relations.map(r => r.sourceUsrUid), ['1', '3', '4']);
-  assert.equal(job.preview.unchangedCount, 3);
-  assert.deepEqual(job.preview.credentialCount, { fingerprint: 3, card: 3, relation: 3 });
-  assert.equal(job.summary.userCount, 4);
-  await service.confirm(job.id, 1);
-
-  const originals = { begin: sql.Transaction.prototype.begin, commit: sql.Transaction.prototype.commit, rollback: sql.Transaction.prototype.rollback, query: sql.Request.prototype.query };
-  const inserts = [];
-  let committed = false, rolledBack = false;
-  let targetCards = ['1553674316174080', 'LATE'];
-  sql.Transaction.prototype.begin = async function () {};
-  sql.Transaction.prototype.commit = async function () { committed = true; };
-  sql.Transaction.prototype.rollback = async function () { rolledBack = true; };
-  sql.Request.prototype.query = async function (text) {
-    if (text.startsWith('SELECT USRID')) return { recordset: [] };
-    if (text.startsWith('SELECT CRDCSN')) {
-      assert.match(text, /WITH \(UPDLOCK, HOLDLOCK\)/);
-      return { recordset: targetCards.map(CRDCSN => ({ CRDCSN })) };
-    }
-    if (text.startsWith('SELECT TMPL0')) {
-      assert.match(text, /WITH \(UPDLOCK, HOLDLOCK\)/);
-      return { recordset: ['ab', 'ef'].map(pair => ({ TMPL0: Buffer.from(pair[0]), TMPL1: Buffer.from(pair[1]) })) };
-    }
-    if (text.startsWith('INSERT')) inserts.push({ text, values: Object.values(this.parameters).map(p => p.value) });
-    return { recordset: [{ newId: inserts.length }] };
-  };
-  try {
+  assert.deepEqual(job.preview.users.map(u => u.status), ['Tetap', 'Dilewati', 'Tetap']);
+  assert.deepEqual(job.preview.credentialCount, { fingerprint: 2, card: 2, relation: 2 });
+  await service.confirm(job.id, 1, false, true);
+  target.cards.push({ CRDUID: 81, CRDCSN: 'LATE' });
+  await withTransaction(target, async state => {
     await service.startImport(job.id);
-    assert.ok(committed && !rolledBack);
-    assert.equal(job.status, 'COMMITTED');
-    assert.deepEqual(job.preview.users.map(u => u.status), ['Tetap', 'Dilewati', 'Dilewati', 'Tetap']);
-    assert.match(job.preview.users[2].reason, /1 fingerprint identik dan 1 kartu CSN/);
-    assert.equal(job.preview.unchangedCount, 2);
-    assert.deepEqual(job.preview.credentialCount, { fingerprint: 2, card: 2, relation: 2 });
-    assert.deepEqual(job.parsed.users.map(u => [u.fingerprintCount, u.csnCount]), [[1, 1], [1, 1]]);
-    for (const table of ['T_USR', 'T_FNGPTMPL', 'T_CRD', 'T_USRCRD']) {
-      assert.equal(inserts.filter(i => new RegExp(`^INSERT INTO dbo\\.${table}[ (]`).test(i.text)).length, 2);
-    }
-    assert.ok(!inserts.some(i => i.values.some(v => ['Shared conflict', 'Late conflict', '1553674316174080', 'LATE'].includes(v))));
-    const insertedFps = inserts.filter(i => i.text.startsWith('INSERT INTO dbo.T_FNGPTMPL'));
-    assert.deepEqual(insertedFps.map(i => i.values[2].toString()), ['c', 'g']);
-
-    const all = service.createJob('all', 'fixture-target');
-    service.biostarConnect = async () => ({ request: () => ({ query: async text => ({
-      recordset: text.startsWith('SELECT CRDCSN') ? ['1553674316174080', 'EXTRA', 'LATE', 'NEW'].map(CRDCSN => ({ CRDCSN }))
-        : text.startsWith('SELECT TMPL0') ? ['ab', 'cd', 'ef', 'gh'].map(pair => ({ TMPL0: Buffer.from(pair[0]), TMPL1: Buffer.from(pair[1]) })) : [],
-    }) }) });
-    await service.parsePackage(all.id, zip);
-    assert.equal(all.parsed.users.length, 0);
-    assert.deepEqual(all.preview.credentialCount, { fingerprint: 0, card: 0, relation: 0 });
-    await assert.rejects(service.confirm(all.id, 1), /semua user dilewati/);
-    all.status = 'QUEUED';
-    inserts.length = 0;
-    committed = false;
-    await assert.rejects(service.startImport(all.id), /belum dikonfirmasi/);
-    assert.equal(committed, false);
-    assert.equal(inserts.length, 0);
-  } finally {
-    Object.assign(sql.Transaction.prototype, { begin: originals.begin, commit: originals.commit, rollback: originals.rollback });
-    sql.Request.prototype.query = originals.query;
-  }
+    assert.deepEqual(job.preview.users.map(u => u.status), ['Tetap', 'Dilewati', 'Dilewati']);
+    assert.deepEqual(job.preview.credentialCount, { fingerprint: 2, card: 1, relation: 1 });
+    assert.deepEqual(job.parsed.cards.map(c => c.crdCsn), ['NEW']);
+    assert.equal(state.inserts.length, 5);
+    assert.ok(state.committed && !state.rolledBack);
+  });
 });
 
 test('fingerprint dedup compares ordered complete pairs, preserves null/empty and ignores empty pairs', async () => {
@@ -669,13 +707,13 @@ test('fingerprint dedup compares ordered complete pairs, preserves null/empty an
       + '1006,7,N,,,,\n' // no real template: never considered duplicate
       + '1006,8,N,\\N,\\N,,\n',
   }));
-  assert.deepEqual(job.parsed.fingerprints.map(f => f.fngpIdx), [1, 2, 4, 6, 7, 8]);
-  assert.equal(job.preview.users[0].fingerprintCount, 6);
-  assert.equal(job.parsed.users[0].fingerprintCount, 6);
-  assert.match(job.preview.users[0].reason, /3 fingerprint identik/);
+  assert.deepEqual(job.preview.users[0].fingerprintConflicts, [0, 3, 5].map(slot => ({ slot, owners: [null] })));
+  assert.deepEqual(job.parsed.fingerprints.map(f => f.fngpIdx), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.equal(job.preview.users[0].fingerprintCount, 9);
+  assert.equal(job.parsed.users[0].fingerprintCount, 9);
 });
 
-test('users with only duplicate fingerprints skip before ID allocation; malformed data rejects before filtering', async () => {
+test('users with only foreign fingerprints retain ID allocation; malformed data rejects before filtering', async () => {
   const service = new BiostarService();
   service.biostarConnect = async () => ({ request: () => ({ query: async text => ({
     recordset: text.startsWith('SELECT TMPL0') ? [{ TMPL0: Buffer.from('a'), TMPL1: Buffer.from('b') }]
@@ -687,9 +725,9 @@ test('users with only duplicate fingerprints skip before ID allocation; malforme
     'users.csv': 'source_usr_uid,USRID,NM\n1,40001,Duplicate\n2,4,New\n',
     'fingerprints.csv': 'source_usr_uid,FNGPIDX,DUR,TMPL0,TMPL1,CHS,LSTMOD\n1,0,N,YQ==,Yg==,,\n',
   }));
-  assert.deepEqual(job.preview.users.map(u => u.status), ['Dilewati', 'Diganti']);
-  assert.equal(job.preview.users[1].targetUsrId, '40001');
-  assert.deepEqual(job.preview.credentialCount, { fingerprint: 0, card: 0, relation: 0 });
+  assert.deepEqual(job.preview.users.map(u => [u.status, u.targetUsrId]), [['Tetap', '40001'], ['Diganti', '40002']]);
+  assert.deepEqual(job.preview.users[0].fingerprintConflicts, [{ slot: 0, owners: [null] }]);
+  assert.deepEqual(job.preview.credentialCount, { fingerprint: 1, card: 0, relation: 0 });
   for (const [overrides, message] of [
     [{ 'fingerprints.csv': 'source_usr_uid,FNGPIDX,DUR,TMPL0,TMPL1,CHS,LSTMOD\n999,0,N,YQ==,Yg==,,\n' }, /Fingerprint merujuk/],
     [{ 'user_cards.csv': 'source_usr_uid,source_crd_uid,IDX,ISSDDT,EXPDT,ISSDCNT,CRDMSK,PRDSTDT,PRDEDDT\n1006,999,0,,,,,,\n' }, /Relasi merujuk/],

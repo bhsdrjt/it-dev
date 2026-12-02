@@ -21,7 +21,7 @@ Hasil yang diharapkan:
 - User, fingerprint, dan kartu terhubung dengan benar.
 - Identity internal dibuat database tujuan.
 - USRID yang tersedia dipertahankan; konflik menghasilkan suffix seperti 3-01.
-- Hanya CSN baru yang aman dapat digabung ke satu user ACTIVE dengan nama sama persis dan unik setelah persetujuan identitas; seluruh fingerprint dilewati tanpa dibandingkan atau ditambahkan, profil user lama tidak diubah.
+- Kemiripan nama setelah normalisasi minimal 85% menghasilkan kandidat, bukan bukti identitas. Fingerprint dan CSN baru hanya dapat ditambahkan pada slot aman milik satu kandidat ACTIVE yang unik setelah konfirmasi identitas.
 - Konflik kartu tidak menyebabkan perpindahan pemilik otomatis.
 - Kegagalan tidak meninggalkan sebagian data.
 
@@ -41,7 +41,7 @@ Hasil yang diharapkan:
 
 ### Tidak termasuk
 
-- Update profil user lama atau overwrite credential lama; penggabungan hanya menambahkan CSN baru yang aman, tidak membandingkan atau menambahkan fingerprint.
+- Update profil user lama atau overwrite credential lama; penggabungan hanya menambahkan fingerprint dan CSN baru pada slot yang aman.
 - Pemindahan kartu otomatis.
 - Pembuatan tipe kartu, layout, key, grup, atau permission otomatis.
 - Credential selain fingerprint dan CSN.
@@ -84,11 +84,12 @@ Tampilkan ID paket, versi format/exporter, waktu ekspor, sumber, filter, user, f
 | Kolom | Isi |
 |---|---|
 | USRID sumber | Teks dari paket |
-| Nama | Sesuai hak akses operator |
+| Nama sumber | Nama dari paket |
 | USRID tujuan | ID rencana |
+| Nama tujuan | Nama aktual dari `targetName?: string \| null`; bila tidak tersedia, jangan salin nama sumber |
 | Status | Tetap, Diganti, Digabung, Diblokir, Dilewati |
 | Alasan | Konflik, batas panjang, jumlah fingerprint/CSN yang dihapus, atau alasan user dilewati |
-| Fingerprint tersisa | `fingerprintCount`: jumlah record yang masih akan diimpor; nol untuk user nama sama (Digabung atau Dilewati) |
+| Fingerprint tersisa | `fingerprintCount`: jumlah record yang masih akan diimpor, termasuk untuk Digabung; nol untuk Dilewati |
 | CSN tersisa | `csnCount`: jumlah relasi kartu yang masih akan diimpor; nol untuk user dilewati |
 
 Contoh: sumber 3 menjadi 301 jika 3 telah digunakan; 10 tetap jika tersedia; 100 menjadi 2001 jika 100 dan 2001 digunakan.
@@ -99,7 +100,7 @@ Preview dan konfirmasi menampilkan total credential tersisa melalui `credentialC
 
 Konfirmasi menampilkan target, ID paket, revisi preview, jumlah ID berubah/tetap, user digabung/dilewati, mapping dependensi, total credential tersisa, backup, serta maintenance. `mergeCount` menghitung user Digabung; `changedCount` dan `unchangedCount` hanya user baru, tidak termasuk penggabungan. Total user diproses adalah ketiganya dijumlahkan; UI memakai `mergeCount ?? 0` untuk fixture lama. Bila total nol atau ada satu saja Diblokir, nonaktifkan persetujuan seluruh paket dan cegah request konfirmasi.
 
-Untuk setiap Digabung, konfirmasi menampilkan USRID dan nama sumber, USRID dan nama tujuan (sama persis), serta `targetUsrUid` numerik dari preview. Operator wajib mencentang checkbox native `required` untuk memastikan setiap pasangan adalah orang yang sama: nama saja bukan bukti identitas. Checkbox kembali kosong setiap dialog dibuka; submit tidak aktif tanpa centang jika `mergeCount > 0`. Persetujuan hanya meliputi penambahan CSN baru yang aman tanpa perubahan profil; seluruh fingerprint user nama sama dilewati tanpa dibandingkan atau ditambahkan. CSN yang sudah ada di mana pun dan IDX kartu terisi melewati kartu beserta relasinya tanpa memindahkan pemilik. Tujuan ambigu, nonaktif, tidak aman, atau beberapa user paket menuju satu target menghasilkan Dilewati untuk seluruh user terkait, bukan Diblokir. User nama sama tanpa kartu tersisa juga Dilewati. Diblokir tetap berlaku untuk error pemblokir lain seperti mapping kedaluwarsa. Copy singkat; rincian konflik tetap pada alasan per user. Tombol Mulai Import aktif setelah semua pemeriksaan lulus.
+Untuk setiap Digabung, tampilkan USRID dan nama asli dari kedua sisi, `targetUsrUid`, serta jumlah fingerprint dan CSN yang akan ditambahkan. Kemiripan nama bukan bukti identitas. Operator wajib memverifikasi setiap pasangan dan mencentang checkbox `required`, termasuk bila hanya fingerprint yang ditambahkan. Checkbox kembali kosong setiap dialog dibuka; submit tidak aktif tanpa centang jika ada penggabungan. Diblokir tetap berlaku untuk error pemblokir lain seperti mapping kedaluwarsa. Tombol Mulai Import aktif setelah semua pemeriksaan lulus.
 
 Tampilkan tahap/count/status transaksi, tombol Batalkan bila masih memungkinkan, riwayat dan laporan sesuai hak akses. Mendukung keyboard, label aksesibel, serta indikator selain warna.
 
@@ -231,7 +232,7 @@ Fingerprint dan kartu dipetakan melalui source_usr_uid ke identity tujuan, bukan
 Urutan:
 1. Untuk user baru, insert menggunakan target_usr_id tanpa USRUID sumber. Untuk Digabung, gunakan UID tujuan yang disetujui; jangan insert user atau update profil.
 2. Ambil identity user baru atau gunakan identity merge tervalidasi dan simpan mapping.
-3. Hanya untuk user baru, insert fingerprint tersisa tanpa FNGPUID dengan target_usr_uid; Base64 menjadi Buffer dan parameter biner sesuai tipe. Untuk user nama sama, seluruh fingerprint dilewati tanpa dibandingkan atau ditambahkan.
+3. Insert fingerprint tersisa tanpa FNGPUID dengan target_usr_uid user baru atau UID merge yang disetujui; Base64 menjadi Buffer dan parameter biner sesuai tipe.
 4. Insert kartu tanpa CRDUID menggunakan tipe CSN tervalidasi dan CRDCSN asli.
 5. Simpan source_crd_uid ke identity kartu tujuan.
 6. Insert T_USRCRD dengan kedua identity dan metadata yang disetujui.
@@ -240,7 +241,7 @@ Gunakan parameter bertipe eksplisit. Identity diambil sesuai kontrak trigger, mi
 
 ## 11. Preview dan perubahan tujuan
 
-Konfirmasi mengikat ID paket, target, mapping termasuk UID merge, persetujuan identitas, serta revisi preview. Perubahan mapping/target membatalkan kesiapan sebelumnya. Saat recheck di bawah lock transaksi, hitung ulang nama unik, status ACTIVE, keamanan target, CSN, relasi, dan IDX kartu tujuan. Perubahan fingerprint tujuan tidak membatalkan persetujuan merge karena fingerprint user nama sama tidak dibandingkan atau ditambahkan. Perubahan kartu atau mapping tujuan harus ditolak dan meminta preview serta konfirmasi ulang, bukan diam-diam memilih user merge baru atau mengubah user baru menjadi merge.
+Konfirmasi mengikat ID paket, target, mapping termasuk UID merge, persetujuan identitas, serta revisi preview. Saat recheck di bawah lock transaksi, verifikasi kembali kandidat nama, status ACTIVE, keamanan tujuan, kepemilikan credential dan slot. Perubahan mapping atau rencana penambahan fingerprint/kartu memerlukan preview serta konfirmasi ulang; jangan memilih user merge baru atau mengubah user baru menjadi merge diam-diam.
 
 Saat eksekusi, periksa kandidat dalam transaksi. Jika sudah dipakai proses lain:
 1. Rollback.
@@ -252,16 +253,16 @@ Selama kandidat masih valid, gunakan rencana yang disetujui. Jika ID dasar kemud
 
 ## 12. Penyaringan user dan credential tujuan
 
-- Nama sama persis (termasuk huruf besar/kecil dan spasi): seluruh fingerprint sumber dilewati tanpa membandingkan template, pemilik, atau FNGPIDX dan tanpa menambahkan fingerprint, termasuk ketika slot tujuan kosong. Hanya CSN baru yang aman boleh digabung jika cocok dengan tepat satu user tujuan yang ACTIVE dan aman. Jika ada kartu baru yang lolos, status Digabung memakai USRID/UID tujuan yang sudah ada. Profil, permission, status, dan metadata user tujuan tidak diubah. Nama bukan bukti identitas; konfirmasi identitas eksplisit operator wajib sebelum penambahan kartu.
+- Kandidat adalah user tujuan dengan kemiripan nama minimal 85% setelah normalisasi. Jika ada tepat satu kandidat ACTIVE yang aman dan ada fingerprint atau CSN baru yang lolos, status Digabung memakai USRID/UID kandidat. Profil, permission, status, dan metadata tujuan tidak diubah. Kemiripan nama bukan bukti identitas; operator wajib memverifikasi pasangan sebelum credential ditambahkan.
 - Nama ambigu, user tujuan tidak ACTIVE, target tidak aman, atau beberapa user paket memetakan ke satu user tujuan menghasilkan Dilewati untuk seluruh user terkait beserta credential-nya. Jangan membuat user pengganti atau memblokir seluruh paket karena kondisi tersebut. Error pemblokir lain, termasuk mapping kedaluwarsa, tetap dapat menghasilkan Diblokir dan mencegah konfirmasi seluruh paket.
-- Pada merge, CSN yang sudah ada di mana pun di tujuan dilewati beserta relasinya, termasuk milik user yang sama, user lain, atau kartu tanpa pemilik. `IDX` relasi kartu yang sudah terisi juga melewati kartu dan relasinya. Jangan memakai ulang identity kartu, menimpa slot, atau memindahkan pemilik. Hanya kartu baru pada slot aman yang ditambahkan. User nama sama tanpa kartu tersisa menjadi Dilewati, termasuk bila sumber hanya mempunyai fingerprint atau sejak awal tanpa credential.
-- User baru mempertahankan perilaku awal: CSN yang sudah ada dilewati beserta relasinya; pasangan fingerprint identik di tujuan dilewati per record. Tidak memakai ulang identity kartu tujuan. Semantik keunikan CSN mengikuti aturan schema/aplikasi tujuan yang terverifikasi.
-- Hanya untuk user baru, fingerprint identik berarti pasangan biner berurutan `(TMPL0, TMPL1)` sama persis. Bandingkan byte hasil decode, bukan teks Base64, indeks jari, metadata, atau kemiripan biometrik. Pasangan terbalik tidak dianggap sama kecuali kedua komponennya memang identik.
+- Template identik milik akun tujuan sendiri tetap dilewati. Untuk user baru maupun merge, template yang hanya ditemukan pada pemilik lain atau pemilik tidak diketahui boleh disalin ke slot kosong setelah operator memverifikasi kepemilikan untuk setiap konflik di preview dan memberi persetujuan khusus, terpisah dari konfirmasi merge. Tanpa persetujuan, impor tidak berjalan. Tidak menghapus atau memindahkan template lama; pendaftaran ganda dapat membuat identifikasi ambigu. Konflik antar-user dalam paket tidak dapat dikesampingkan.
+- CSN yang sudah ada tetap dilewati beserta relasinya. Tambahkan hanya kartu baru pada slot `IDX` aman; jangan menimpa slot atau memakai ulang identity kartu tujuan.
+- Fingerprint identik berarti pasangan biner berurutan `(TMPL0, TMPL1)` sama persis. Bandingkan byte hasil decode, bukan teks Base64, indeks jari, metadata, atau kemiripan biometrik. Pasangan terbalik tidak dianggap sama kecuali kedua komponennya memang identik.
 - NULL berbeda dari biner kosong pada setiap komponen. Pasangan tanpa byte template pada kedua komponen (masing-masing NULL atau biner kosong) tidak pernah dideduplikasi.
 - Untuk user baru, setelah penyaringan credential, user yang awalnya memiliki credential tetapi seluruh credential-nya terhapus dilewati. User baru sejak awal tanpa fingerprint maupun relasi kartu tetap dapat diimpor.
 - Kartu bersama yang tidak ditemukan di tujuan tetap diimpor satu kali jika masih mempunyai relasi ke user yang lolos. Relasi ke user dilewati tidak diimpor; kartu tanpa relasi tersisa tidak diimpor.
 - Preview menyimpan count tersisa dan alasan jumlah credential yang dihapus per user. `fingerprintCount` dan `csnCount` nol untuk user dilewati; `credentialCount` menghitung hanya fingerprint, kartu unik, dan relasi yang masih akan ditulis. Penyaringan ini tidak memperbaiki paket invalid atau menggantikan validasi paket.
-- Hitung ulang penyaringan dalam transaksi di bawah lock sebelum insert, termasuk nama, ACTIVE, keamanan target, persaingan mapping paket, CSN, dan `IDX` kartu. Untuk user baru, duplikat yang baru muncul dilewati dan count/alasan diperbarui; aturan fingerprint user baru tidak berubah. Untuk merge, perubahan fingerprint tujuan tidak membatalkan persetujuan dan tidak memicu perbandingan template/slot fingerprint. Perubahan kartu/relasi/slot/CSN target sejak preview ditolak, termasuk penambahan duplikat oleh proses lain; operator membuat preview dan konfirmasi ulang. UID/USRID mapping yang disetujui tidak dialokasikan ulang; mapping berubah, target merge tidak lagi aman/unik/ACTIVE, atau ID user baru sudah dipakai menyebabkan penolakan/rollback dan preview ulang, bukan merge baru diam-diam. Preview baru menandai target tidak layak sebagai Dilewati sesuai aturan di atas; error mapping kedaluwarsa tetap pemblokir hingga preview diperbarui.
+- Ulangi penyaringan di bawah lock sebelum insert. Untuk user baru, CSN yang baru terdeteksi sudah ada tetap dilewati. Jika konflik fingerprint baru muncul atau daftar pemiliknya berubah sejak persetujuan, batalkan transaksi dan minta preview serta verifikasi ulang. Untuk merge, periksa kembali kandidat, kepemilikan, slot fingerprint/kartu dan mapping yang disetujui. Bila hasilnya mengubah rencana merge, tolak/rollback dan minta preview serta konfirmasi ulang. Jangan alokasikan ulang UID/USRID yang disetujui.
 
 ## 13. Alur import
 
@@ -403,14 +404,17 @@ COMMITTED tidak otomatis berarti pengujian perangkat lulus.
 | Metadata turunan ID belum diketahui | Blokir |
 | User rename | Fingerprint/kartu tetap benar |
 | CSN sudah ada untuk user baru | Lewati kartu dan seluruh relasinya; credential lain tetap diimpor |
-| Nama sama persis, unik, ACTIVE, aman | Digabung ke UID tujuan setelah konfirmasi identitas eksplisit; hanya CSN baru yang aman, profil tidak berubah |
+| Nama ternormalisasi dengan kemiripan ≥85%, unik, ACTIVE, aman | Digabung jika ada fingerprint atau CSN baru pada slot aman; konfirmasi identitas wajib, profil tidak berubah |
 | Nama ambigu, tujuan tidak ACTIVE atau tidak aman | Seluruh user terkait Dilewati; user lain yang lolos tetap dapat dikonfirmasi |
 | Beberapa user paket menuju satu target | Seluruh user terkait Dilewati, tidak memilih salah satu dan tidak membuat user pengganti |
-| Fingerprint user nama sama, identik/berbeda, slot kosong/terisi, milik siapa pun | Seluruh fingerprint dilewati tanpa perbandingan atau insert; fingerprintCount nol |
-| CSN merge sudah ada di mana pun | Lewati kartu dan relasinya, termasuk milik user lain atau tanpa pemilik; tidak pindah pemilik atau memakai ulang identity |
+| Fingerprint/CSN identik dengan milik tujuan | Duplikat; lewati credential, termasuk relasi kartu terkait |
+| Template identik hanya pada pemilik lain/tidak diketahui | Konflik ditampilkan dengan slot dan UID pemilik; wajib verifikasi terpisah sebelum salin ke slot kosong |
+| CSN identik dengan milik user lain | Lewati; tidak pindah pemilik atau memakai ulang identity |
+| Fingerprint baru saat merge | Tambahkan hanya pada slot FNGPIDX yang aman dan kosong |
 | IDX kartu merge sudah terisi | Lewati kartu dan relasinya, tidak overwrite; kartu lain yang aman tetap diproses |
-| Target merge tanpa kartu tersisa, hanya fingerprint, atau sejak awal tanpa credential | Dilewati; tidak insert atau update user |
-| Pasangan fingerprint biner berurutan sama untuk user baru | Lewati record tersebut; bukan perbandingan biometrik |
+| Target merge tanpa fingerprint maupun kartu tersisa | Dilewati; tidak insert atau update user |
+| Merge dengan hanya fingerprint tersisa | Digabung; konfirmasi identitas tetap wajib |
+| Pasangan fingerprint biner berurutan sama untuk user baru | Tampilkan konflik; perlu konfirmasi khusus sebelum disalin, bukan perbandingan biometrik |
 | Pasangan fingerprint terbalik atau satu komponen berbeda | Tidak dilewati kecuali pasangan berurutan tetap identik |
 | Fingerprint NULL dibanding biner kosong | Berbeda; pasangan tanpa isi pada kedua komponen tidak pernah dideduplikasi |
 | Seluruh credential user dihapus | User dilewati; count tersisa nol; alasan memuat jumlah yang dihapus |
@@ -423,8 +427,9 @@ COMMITTED tidak otomatis berarti pengujian perangkat lulus.
 | Checkbox kosong atau confirmMerge bukan true saat ada merge | UI dan backend menolak konfirmasi |
 | Satu Diblokir bersama user yang lolos | Seluruh konfirmasi ditolak |
 | Fixture tanpa mergeCount | UI menghitung nol, tidak NaN |
-| Duplikat aman user baru muncul setelah preview | Recheck di bawah lock melewati sesuai aturan user baru; count/alasan diperbarui |
-| Fingerprint target merge berubah setelah preview | Persetujuan tetap valid; tidak membandingkan atau menambahkan fingerprint merge |
+| CSN user baru sudah terdaftar saat recheck | Lewati CSN dan relasinya; perbarui count/alasan |
+| Konflik fingerprint baru atau daftar pemilik berubah saat recheck | Tolak sebelum insert; buat preview dan verifikasi ulang |
+| Perubahan fingerprint/slot mengubah rencana merge setelah preview | Tolak/rollback; preview dan persetujuan ulang |
 | Kartu/relasi/IDX/CSN target merge berubah setelah preview | Tolak/rollback; preview dan persetujuan ulang |
 | Mapping merge berubah setelah preview | Tolak/rollback; preview dan persetujuan ulang, tidak merge baru diam-diam |
 | Paket committed diulang | Tidak membuat user baru |
@@ -459,4 +464,4 @@ Diperlukan: DDL sumber/tujuan, versi BioStar/SQL/firmware, aturan keunikan/karak
 
 ## 22. Keputusan final
 
-React + NestJS menerima satu ZIP. User baru mempertahankan aturan USRID dan penyaringan credential sebelumnya. Untuk nama sama persis, seluruh fingerprint dilewati tanpa dibandingkan atau ditambahkan. Hanya CSN baru yang aman boleh ditambahkan ke satu user ACTIVE yang unik dan aman setelah konfirmasi identitas eksplisit; profil tujuan tidak berubah. CSN yang sudah ada di mana pun atau IDX kartu terisi melewati kartu beserta relasinya, tanpa overwrite, pemakaian ulang identity, atau perpindahan pemilik. Nama ambigu, tujuan nonaktif/tidak aman, beberapa user paket menuju satu target, atau tidak ada kartu tersisa menghasilkan Dilewati untuk seluruh user terkait, bukan pemblokiran paket. Diblokir tetap menangani error pemblokir lain seperti mapping kedaluwarsa. Preview mengikat USRID/UID mapping dan menghitung merge terpisah. Recheck menghitung ulang di bawah lock; perubahan kartu atau mapping target merge memerlukan preview dan persetujuan ulang, perubahan fingerprint tujuan tidak membatalkan persetujuan merge. Tidak memilih merge baru diam-diam. Hanya fingerprint user baru dibandingkan sebagai pasangan byte berurutan, bukan biometrik; NULL berbeda dari biner kosong dan pasangan tanpa isi tidak dideduplikasi. Satu transaksi, dedup paket, locking, dan penanganan commit tidak pasti wajib. Sukses database dibedakan dari credential yang tervalidasi pada BioStar/perangkat.
+React + NestJS menerima satu ZIP. User baru mempertahankan aturan USRID dan penyaringan credential sebelumnya. Untuk kandidat nama dengan kemiripan minimal 85% setelah normalisasi, gunakan aturan kepemilikan dan slot pada §12; jangan ubah profil atau pindahkan credential. Persetujuan identitas wajib untuk setiap merge, termasuk yang hanya menambah fingerprint. Satu transaksi, dedup paket, locking, dan penanganan commit tidak pasti wajib. Sukses database dibedakan dari credential yang tervalidasi pada BioStar/perangkat.

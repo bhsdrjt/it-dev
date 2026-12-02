@@ -38,10 +38,12 @@ type PreviewUser = {
   sourceUsrId: string;
   name: string | null;
   targetUsrId: string;
+  targetName?: string | null;
   targetUsrUid?: number;
   status: 'Tetap' | 'Diganti' | 'Digabung' | 'Diblokir' | 'Dilewati';
   reason: string | null;
   fingerprintCount: number;
+  fingerprintConflicts?: { slot: number; owners: (number | null)[] }[];
   csnCount: number;
 };
 
@@ -93,6 +95,19 @@ const statusLabel: Record<JobStatus, string> = {
   FAILED: 'Gagal', COMMITTED: 'Disimpan', RECONCILIATION_REQUIRED: 'Perlu rekonsiliasi',
 };
 
+function FingerprintConflictList({ users }: { users: PreviewUser[] }) {
+  const recipients = users.filter(u => u.fingerprintConflicts?.length);
+  if (!recipients.length) return null;
+  return <section>
+    <h3>Konflik fingerprint yang perlu diverifikasi</h3>
+    <p>Template sudah tercatat di database tujuan untuk pemilik lain atau pemilik yang tidak diketahui. Jika ditambahkan, sidik jari yang sama dapat menunjuk ke lebih dari satu user sehingga identitas menjadi ambigu.</p>
+    <ul style={{ overflowWrap: 'anywhere' }}>{recipients.map(u => <li key={u.sourceUsrUid}>
+      Penerima: USRID <strong>{u.targetUsrId}</strong>, nama <strong>{u.targetName ?? u.name ?? 'Tidak tersedia'}</strong>{u.targetUsrUid != null && `, UID ${u.targetUsrUid}`}.
+      <ul>{u.fingerprintConflicts?.map(({ slot, owners }) => <li key={slot}>Slot {slot}: pemilik di database: {owners.map(owner => owner === null ? 'tidak diketahui' : `UID ${owner}`).join(', ')}.</li>)}</ul>
+    </li>)}</ul>
+  </section>;
+}
+
 export function BiostarImport({ api }: { api: Api }) {
   const [jobs, setJobs] = useState<ImportJob[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -105,7 +120,10 @@ export function BiostarImport({ api }: { api: Api }) {
   const [confirmMerge, setConfirmMerge] = useState(false);
   const confirmPreview = confirmJob?.preview;
   const confirmBlocked = confirmPreview?.users.some(u => u.status === 'Diblokir') ?? false;
-  const mergeRequired = (confirmPreview?.mergeCount ?? 0) > 0;
+  const mergeRequired = (confirmPreview?.mergeCount ?? 0) > 0 || confirmPreview?.users.some(u => u.status === 'Digabung');
+  const [confirmFingerprintConflicts, setConfirmFingerprintConflicts] = useState(false);
+  const conflictsRequired = confirmPreview?.users.some(u => u.fingerprintConflicts?.length) ?? false;
+  const approvalDisabled = busy || confirmBlocked || !!(mergeRequired && !confirmMerge) || (conflictsRequired && !confirmFingerprintConflicts);
   const confirmDialog = useRef<HTMLDialogElement>(null);
   const historyDialog = useRef<HTMLDialogElement>(null);
 
@@ -222,14 +240,17 @@ export function BiostarImport({ api }: { api: Api }) {
     if (!j.preview) { setError('Preview belum tersedia.'); return; }
     if (j.preview.users.some(u => u.status === 'Diblokir')) { setError('Ada user diblokir. Periksa alasan dan perbarui preview atau perbaiki paket sebelum menyetujui impor.'); return; }
     setConfirmMerge(false);
+    setConfirmFingerprintConflicts(false);
     setConfirmJob(j); setConfirmOpen(true);
   };
 
   const doConfirm = async () => {
-    if (!confirmJob || !confirmPreview || confirmBlocked || (mergeRequired && !confirmMerge) || busy) return;
+    if (!confirmJob || !confirmPreview || approvalDisabled) return;
     setBusy(true); setError('');
     try {
-      const updated = await api<ImportJob>(`/biostar/imports/${confirmJob.id}/confirm`, 'POST', { revision: confirmPreview.revision, confirmMerge });
+      const updated = await api<ImportJob>(`/biostar/imports/${confirmJob.id}/confirm`, 'POST', {
+        revision: confirmPreview.revision, confirmMerge, ...(conflictsRequired && { confirmFingerprintConflicts }),
+      });
       setJobs(old => old.map(j => j.id === updated.id ? updated : j));
       setConfirmOpen(false); setConfirmJob(null);
     } catch (e) { setError(e instanceof Error ? e.message : 'Konfirmasi gagal.'); }
@@ -318,21 +339,23 @@ export function BiostarImport({ api }: { api: Api }) {
     {preview && <section className="biostar-card">
       <h2>Preview user</h2>
       <p className="helper">Revisi {preview.revision}. {preview.changedCount} ID berubah, {preview.unchangedCount} tetap, {preview.mergeCount ?? 0} digabung, {preview.users.filter(u => u.status === 'Dilewati').length} user dilewati.</p>
-      <p className="helper">Nama sama persis: seluruh fingerprint dilewati tanpa dibandingkan atau ditambahkan. Hanya CSN baru yang aman dapat ditambahkan ke satu user aktif dengan nama unik setelah konfirmasi identitas, tanpa mengubah profil. CSN yang sudah ada di mana pun atau IDX kartu terisi melewati kartu dan relasinya, tanpa memindahkan pemilik.</p>
-      <p className="helper">Tujuan ambigu, nonaktif, tidak aman, atau beberapa user paket menuju satu user tujuan: seluruh user terkait Dilewati, bukan memblokir paket. User nama sama tanpa kartu tersisa juga Dilewati. Aturan user baru tetap berlaku. Perubahan kartu atau mapping tujuan memerlukan preview dan konfirmasi ulang; perubahan fingerprint tujuan tidak membatalkan persetujuan penggabungan.</p>
+      <p className="helper">Kemiripan nama minimal 85% setelah normalisasi hanya menunjukkan calon pasangan. Penggabungan memerlukan satu tujuan aktif yang aman. Jika pasangan ambigu atau beberapa user paket menuju orang yang sama, user terkait dilewati.</p>
+      <p className="helper">Hanya slot kosong yang diisi. Duplikat milik penerima dan konflik kartu CSN dilewati. Fingerprint yang cocok dengan template milik user lain atau pemilik yang tidak diketahui di database tujuan memerlukan persetujuan terpisah. Credential lama tidak dipindahkan. Profil tujuan tidak berubah. Jika tidak ada credential yang dapat ditambahkan, pasangan dilewati.</p>
+      <FingerprintConflictList users={preview.users} />
       {blocked && <p className="error" role="alert">Ada user diblokir. Seluruh impor tidak dapat disetujui; periksa alasan di bawah.</p>}
       <p>Credential tersisa untuk diimpor: {preview.credentialCount.fingerprint} fingerprint, {preview.credentialCount.card} kartu CSN, {preview.credentialCount.relation} relasi.</p>
       {importCount === 0 && <p role="status">Tidak ada user atau credential baru untuk diimpor.</p>}
       <div className="table-scroll">
         <table>
           <thead>
-            <tr><th>USRID sumber</th><th>Nama</th><th>USRID tujuan</th><th>Status</th><th>Alasan</th><th>Fingerprint tersisa</th><th>CSN tersisa</th></tr>
+            <tr><th>USRID sumber</th><th>Nama sumber</th><th>USRID tujuan</th><th>Nama tujuan</th><th>Status</th><th>Alasan</th><th>Fingerprint tersisa</th><th>CSN tersisa</th></tr>
           </thead>
           <tbody>
             {preview.users.map(u => <tr key={u.sourceUsrUid}>
               <td className="mono">{u.sourceUsrId}</td>
               <td>{u.name ?? '—'}</td>
               <td className="mono">{u.targetUsrId || '—'}</td>
+              <td>{u.targetName ?? '—'}</td>
               <td>{u.status}</td>
               <td>{u.reason ?? '—'}</td>
               <td>{u.fingerprintCount}</td>
@@ -419,15 +442,20 @@ export function BiostarImport({ api }: { api: Api }) {
             <ul style={{ margin: 0, overflowWrap: 'anywhere' }}>
               {confirmJob.preview!.users.filter(u => u.status === 'Digabung').map(u => <li key={u.sourceUsrUid}>
                 Sumber: USRID <strong>{u.sourceUsrId}</strong>, nama <strong>{u.name ?? '—'}</strong>.
-                {' '}Tujuan: USRID <strong>{u.targetUsrId}</strong>, nama <strong>{u.name ?? '—'}</strong>, UID <strong>{u.targetUsrUid ?? '—'}</strong>.
+                {' '}Tujuan: USRID <strong>{u.targetUsrId}</strong>, nama <strong>{u.targetName ?? 'Tidak tersedia'}</strong>, UID <strong>{u.targetUsrUid ?? '—'}</strong>.
+                {' '}Akan ditambahkan: {u.fingerprintCount} fingerprint, {u.csnCount} kartu CSN.
               </li>)}
             </ul>
-            <p className="helper">Hanya CSN baru yang aman ditambahkan; seluruh fingerprint dilewati tanpa dibandingkan atau ditambahkan, profil tujuan tidak diubah. Nama saja bukan bukti identitas.</p>
+            <p className="helper">Kemiripan nama minimal 85% bukan bukti identitas. Verifikasi setiap pasangan, termasuk jika hanya fingerprint yang ditambahkan. Hanya slot kosong yang aman akan diisi; profil tujuan tidak berubah.</p>
             <label className="check-label"><input type="checkbox" required checked={confirmMerge} onChange={event => setConfirmMerge(event.target.checked)} style={{ flexShrink: 0 }} /> Saya memastikan setiap pasangan sumber dan tujuan adalah orang yang sama.</label>
+          </>}
+          {conflictsRequired && confirmPreview && <>
+            <FingerprintConflictList users={confirmPreview.users} />
+            <label className="check-label"><input type="checkbox" required checked={confirmFingerprintConflicts} onChange={event => setConfirmFingerprintConflicts(event.target.checked)} style={{ flexShrink: 0 }} /> Saya telah memverifikasi semua konflik fingerprint yang tercantum untuk revisi {confirmPreview.revision} ini dan menyetujui penambahannya untuk penerima tersebut.</label>
           </>}
           {confirmBlocked && <p className="error" role="alert">Ada user diblokir. Seluruh impor tidak dapat disetujui.</p>}
           <p className="helper">Setujui target, revisi, perubahan ID, mapping, penggabungan, serta user dan credential yang dilewati. Pastikan backup dan maintenance siap.</p>
-          <button className="primary wide" type="submit" disabled={busy || confirmBlocked || (mergeRequired && !confirmMerge)}>{busy ? 'Menyetujui…' : 'Ya, setujui impor'}</button>
+          <button className="primary wide" type="submit" disabled={approvalDisabled}>{busy ? 'Menyetujui…' : 'Ya, setujui impor'}</button>
         </div>
       </form>
     </dialog>}

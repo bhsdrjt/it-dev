@@ -11,16 +11,18 @@ for (const size of ['1920,1080', '1280,720', '390,844']) test(`BioStar layout an
   const profile = await mkdtemp(join(process.env.TEMP ? join(process.env.TEMP, 'opencode') : process.cwd(), 'biostar-layout-'));
   const script = `
     sessionStorage.setItem('token', 'fixture-only');
-    const job = { id: 'fixture', packageId: 'biostar-review-20261103T081043Z-7ccb662c8ec647a497fbd11ebc8cd8d2', target: '192.0.2.1', status: 'READY', revision: 1, createdAt: '2026-11-03T11:13:37.563Z', summary: { userCount: 4, fingerprintCount: 4, cardCount: 4, relationCount: 4, usersWithoutCredential: 1 }, preview: { revision: 1, changedCount: 0, unchangedCount: 2, mergeCount: 1, credentialCount: { fingerprint: 1, card: 2, relation: 2 }, users: [
+    const job = { id: 'fixture', packageId: 'biostar-review-20261103T081043Z-7ccb662c8ec647a497fbd11ebc8cd8d2', target: '192.0.2.1', status: 'READY', revision: 1, createdAt: '2026-11-03T11:13:37.563Z', summary: { userCount: 4, fingerprintCount: 4, cardCount: 4, relationCount: 4, usersWithoutCredential: 1 }, preview: { revision: 1, changedCount: 0, unchangedCount: 2, mergeCount: 1, credentialCount: { fingerprint: 2, card: 2, relation: 2 }, users: [
       { sourceUsrUid: '1006', sourceUsrId: '4', name: 'Operator fixture', targetUsrId: '4', status: 'Tetap', reason: 'Dihapus: 1 fingerprint, 1 CSN sudah ada di tujuan', fingerprintCount: 1, csnCount: 1 },
-      { sourceUsrUid: '1007', sourceUsrId: '5', name: 'Existing fixture', targetUsrId: '55', targetUsrUid: 507, status: 'Digabung', reason: 'CSN baru untuk user aktif dengan nama sama persis; seluruh fingerprint dilewati tanpa dibandingkan', fingerprintCount: 0, csnCount: 1 },
-      { sourceUsrUid: '1008', sourceUsrId: '6', name: 'Removed fixture', targetUsrId: '', status: 'Dilewati', reason: 'Nama sama: 1 fingerprint dilewati tanpa dibandingkan, 1 CSN sudah ada di tujuan; tidak ada kartu tersisa', fingerprintCount: 0, csnCount: 0 },
+      { sourceUsrUid: '1007', sourceUsrId: '5', name: 'Existing fixture', targetUsrId: '55', targetName: 'Existing fixtur', targetUsrUid: 507, status: 'Digabung', reason: 'Fingerprint dan CSN baru pada slot kosong', fingerprintCount: 1, csnCount: 1 },
+      { sourceUsrUid: '1008', sourceUsrId: '6', name: 'Removed fixture', targetUsrId: '', status: 'Dilewati', reason: 'Fingerprint duplikat milik tujuan; CSN konflik dengan pemilik lain. Tidak ada credential tersisa.', fingerprintCount: 0, csnCount: 0 },
       { sourceUsrUid: '1009', sourceUsrId: '7', name: 'Credentialless fixture', targetUsrId: '7', status: 'Tetap', reason: null, fingerprintCount: 0, csnCount: 0 }
     ] } };
     const mergeOnly = structuredClone(job);
     mergeOnly.id = 'merge-only'; mergeOnly.preview.changedCount = 0; mergeOnly.preview.unchangedCount = 0;
     mergeOnly.preview.users = [structuredClone(job.preview.users[1])];
-    mergeOnly.preview.credentialCount = { fingerprint: 0, card: 1, relation: 1 };
+    mergeOnly.preview.users[0].csnCount = 0;
+    mergeOnly.preview.users[0].reason = 'Hanya fingerprint baru pada slot kosong';
+    mergeOnly.preview.credentialCount = { fingerprint: 1, card: 0, relation: 0 };
     const blockedJob = structuredClone(job);
     blockedJob.id = 'blocked';
     blockedJob.preview.users[0].status = 'Diblokir';
@@ -37,7 +39,11 @@ for (const size of ['1920,1080', '1280,720', '390,844']) test(`BioStar layout an
     allSkipped.id = 'all-skipped'; allSkipped.preview.unchangedCount = 0; allSkipped.preview.mergeCount = 0;
     allSkipped.preview.users = [structuredClone(job.preview.users[2])];
     allSkipped.preview.credentialCount = { fingerprint: 0, card: 0, relation: 0 };
-    const fixtureJobs = [job, mergeOnly, blockedJob, legacyJob, skippedJob, allSkipped];
+    const conflictJob = structuredClone(legacyJob);
+    conflictJob.id = 'new-recipient-conflict';
+    conflictJob.preview.users[0].fingerprintConflicts = [{ slot: 0, owners: [602, null] }];
+    job.preview.users[1].fingerprintConflicts = [{ slot: 3, owners: [701] }];
+    const fixtureJobs = [job, mergeOnly, blockedJob, legacyJob, skippedJob, allSkipped, conflictJob];
     let detailRequests = 0;
     let listRequests = 0;
     const confirmations = [];
@@ -74,20 +80,20 @@ for (const size of ['1920,1080', '1280,720', '390,844']) test(`BioStar layout an
       [...history.querySelectorAll('button')].find(b => b.textContent === 'Pilih').click();
       await tick();
       check(!history.open, 'select job closes history');
-      check(page.textContent.includes('1 user dilewati') && page.textContent.includes('1 digabung') && page.textContent.includes('tanpa mengubah profil'), 'preview explains merge count and unchanged profile');
+      check(page.textContent.includes('1 user dilewati') && page.textContent.includes('1 digabung') && page.textContent.includes('Profil tujuan tidak berubah'), 'preview explains merge count and unchanged profile');
       const previewPanel = [...page.querySelectorAll('.biostar-card')].find(card => card.querySelector('h2').textContent === 'Preview user');
-      const remainingCopy = 'Credential tersisa untuk diimpor: 1 fingerprint, 2 kartu CSN, 2 relasi.';
+      const remainingCopy = 'Credential tersisa untuk diimpor: 2 fingerprint, 2 kartu CSN, 2 relasi.';
       check(previewPanel.textContent.includes(remainingCopy), 'preview shows remaining totals, not package totals');
-      check(previewPanel.textContent.includes('seluruh fingerprint dilewati tanpa dibandingkan atau ditambahkan'), 'exact-name users skip all fingerprints without comparison');
-      check(previewPanel.textContent.includes('CSN yang sudah ada di mana pun atau IDX kartu terisi melewati kartu dan relasinya, tanpa memindahkan pemilik'), 'existing CSN and occupied card IDX skip card and relation without reassignment');
-      check(previewPanel.textContent.includes('Perubahan kartu atau mapping tujuan memerlukan preview dan konfirmasi ulang; perubahan fingerprint tujuan tidak membatalkan persetujuan penggabungan'), 'only card and mapping changes invalidate merge approval');
+      check(previewPanel.textContent.includes('minimal 85% setelah normalisasi'), 'preview explains inclusive normalized name threshold');
+      check(previewPanel.textContent.includes('Penerima: USRID 55') && previewPanel.textContent.includes('Slot 3: pemilik di database: UID 701') && previewPanel.textContent.includes('identitas menjadi ambigu'), 'preview identifies affected recipient, slot, owner and identity risk');
       const previewTable = previewPanel.querySelector('table');
       check(previewTable.querySelector('thead').textContent.includes('Fingerprint tersisa') && previewTable.querySelector('thead').textContent.includes('CSN tersisa'), 'per-user counts labeled remaining');
       const rows = [...previewTable.querySelectorAll('tbody tr')];
-      check(rows[0].cells[4].textContent === 'Dihapus: 1 fingerprint, 1 CSN sudah ada di tujuan' && rows[0].cells[5].textContent === '1' && rows[0].cells[6].textContent === '1', 'partial credential removal reason and remaining counts displayed');
-      check(rows[1].cells[2].textContent === '55' && rows[1].cells[3].textContent === 'Digabung' && rows[1].cells[5].textContent === '0' && rows[1].cells[6].textContent === '1', 'merge shows existing target with cards only');
-      check(rows[2].cells[3].textContent === 'Dilewati' && rows[2].cells[4].textContent.includes('tidak ada kartu tersisa') && rows[2].cells[5].textContent === '0' && rows[2].cells[6].textContent === '0', 'exact-name user without remaining cards skipped');
-      check(rows[3].cells[3].textContent === 'Tetap' && rows[3].cells[5].textContent === '0' && rows[3].cells[6].textContent === '0', 'originally credentialless user retained');
+      const columns = row => [...row.cells].map(cell => cell.textContent);
+      check(columns(rows[0]).slice(5).join('|') === 'Dihapus: 1 fingerprint, 1 CSN sudah ada di tujuan|1|1', 'partial removal reason and remaining counts displayed');
+      check(columns(rows[1]).slice(0, 5).join('|') === '5|Existing fixture|55|Existing fixtur|Digabung' && columns(rows[1]).slice(-2).join('|') === '1|1', 'merge shows distinct source and target names and both remaining credentials');
+      check(columns(rows[2]).slice(4).join('|') === 'Dilewati|Fingerprint duplikat milik tujuan; CSN konflik dengan pemilik lain. Tidak ada credential tersisa.|0|0', 'ownership outcomes visible for skipped user');
+      check(columns(rows[3]).slice(3).join('|') === '—|Tetap|—|0|0', 'absent target name not replaced with source; originally credentialless user retained');
       for (const theme of ['light', 'dark']) {
         document.documentElement.dataset.theme = theme;
         await tick();
@@ -113,16 +119,21 @@ for (const size of ['1920,1080', '1280,720', '390,844']) test(`BioStar layout an
         check(dialog.textContent.includes(remainingCopy), 'confirmation shows remaining credential totals');
         check(dialog.textContent.includes('3 user diproses, 1 dilewati') && dialog.textContent.includes('1 digabung'), 'confirmation includes merges in total');
         const mapping = dialog.querySelector('li');
-        check(mapping.textContent.includes('Sumber: USRID 5, nama Existing fixture') && mapping.textContent.includes('Tujuan: USRID 55, nama Existing fixture, UID 507'), 'confirmation displays source and target identity mapping');
+        check(mapping.textContent.includes('Sumber: USRID 5, nama Existing fixture') && mapping.textContent.includes('Tujuan: USRID 55, nama Existing fixtur, UID 507'), 'confirmation displays source and target identity mapping');
         const checkbox = dialog.querySelector('input[type="checkbox"]');
         const submit = dialog.querySelector('[type="submit"]');
         check(checkbox.required && !checkbox.checked && submit.disabled, 'merge consent required and reset whenever opened');
-        check(checkbox.labels[0].textContent.includes('orang yang sama') && dialog.textContent.includes('Nama saja bukan bukti identitas'), 'identity warning and accessible consent label');
-        check(dialog.textContent.includes('Hanya CSN baru yang aman ditambahkan; seluruh fingerprint dilewati tanpa dibandingkan atau ditambahkan'), 'consent covers safe cards only, never fingerprints');
+        check(checkbox.labels[0].textContent.includes('orang yang sama') && dialog.textContent.includes('bukan bukti identitas'), 'identity warning and accessible consent label');
+        check(mapping.textContent.includes('1 fingerprint, 1 kartu CSN'), 'confirmation identifies credentials to add to each target');
         dialog.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await tick();
         check(confirmations.length === 0, 'submit handler also refuses unchecked merge');
         checkbox.click(); await tick();
-        check(checkbox.checked && !submit.disabled && checkbox.checkValidity(), 'explicit consent enables submit');
+        const conflictBox = dialog.querySelectorAll('input[type="checkbox"]')[1];
+        check(checkbox.checked && conflictBox.required && !conflictBox.checked && submit.disabled, 'merge consent does not approve conflicts; separate consent resets on reopen');
+        dialog.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await tick();
+        check(confirmations.length === 0, 'submit handler also refuses unapproved conflicts');
+        conflictBox.click(); await tick();
+        check(!submit.disabled && conflictBox.checkValidity(), 'both explicit consents enable submit');
         const rect = dialog.getBoundingClientRect();
         check(rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight, 'dialog fits viewport');
         check(Math.abs(rect.top + rect.height / 2 - innerHeight / 2) <= 2, 'dialog centered vertically');
@@ -167,6 +178,7 @@ for (const size of ['1920,1080', '1280,720', '390,844']) test(`BioStar layout an
       check(!approval().disabled && !page.textContent.includes('Tidak ada user atau credential baru'), 'merge-only preview can be approved');
       approval().click(); await tick();
       let confirmation = page.querySelector('.biostar-confirm');
+      check(confirmation.querySelector('li').textContent.includes('1 fingerprint, 0 kartu CSN') && confirmation.querySelector('[type="submit"]').disabled && !confirmation.querySelector('input[type="checkbox"]').checked, 'fingerprint-only merge requires fresh identity confirmation');
       confirmation.querySelector('input[type="checkbox"]').click(); await tick();
       confirmation.querySelector('[type="submit"]').click(); await tick();
       check(confirmations.length === 1 && confirmations[0].revision === 1 && confirmations[0].confirmMerge === true, 'POST includes revision and explicit merge consent');
@@ -184,14 +196,24 @@ for (const size of ['1920,1080', '1280,720', '390,844']) test(`BioStar layout an
       check(confirmations.length === 2 && confirmations[1].confirmMerge === false, 'non-merge POST clears earlier merge consent');
       await selectFixture(4);
       const skippedRows = [...page.querySelector('.biostar-card table').querySelectorAll('tbody tr')];
-      check(skippedRows.slice(1).every(row => row.cells[3].textContent === 'Dilewati' && row.cells[5].textContent === '0' && row.cells[6].textContent === '0'), 'unsafe, inactive, ambiguous and competing targets skip whole users');
-      check(!approval().disabled && page.textContent.includes('5 user dilewati'), 'skipped targets do not block safe card merge');
+      check(skippedRows.slice(1).every(row => row.cells[4].textContent === 'Dilewati' && row.cells[6].textContent === '0' && row.cells[7].textContent === '0'), 'unsafe, inactive, ambiguous and competing targets skip whole users');
+      check(!approval().disabled && page.textContent.includes('5 user dilewati'), 'skipped targets do not block safe fingerprint merge');
       approval().click(); await tick();
       confirmation = page.querySelector('.biostar-confirm');
       check(confirmation.textContent.includes('1 user diproses, 5 dilewati') && confirmation.querySelectorAll('li').length === 1, 'only safe target included in identity confirmation');
       confirmation.querySelector('.panel-heading button').click(); await tick();
       await selectFixture(5);
-      check(approval().disabled && page.textContent.includes('Tidak ada user atau credential baru untuk diimpor'), 'no remaining cards leaves exact-name user skipped and approval disabled');
+      check(approval().disabled && page.textContent.includes('Tidak ada user atau credential baru untuk diimpor'), 'no remaining credentials leaves skipped user ineligible for approval');
+      check(confirmations.every(body => !('confirmFingerprintConflicts' in body)), 'conflict-free POST omits conflict consent');
+      await selectFixture(6);
+      approval().click(); await tick();
+      confirmation = page.querySelector('.biostar-confirm');
+      const boxes = confirmation.querySelectorAll('input[type="checkbox"]');
+      check(boxes.length === 1 && boxes[0].required && !boxes[0].checked && confirmation.querySelector('[type="submit"]').disabled, 'new recipient requires conflict consent without merge');
+      check(confirmation.textContent.includes('Penerima: USRID 4') && confirmation.textContent.includes('Slot 0: pemilik di database: UID 602, tidak diketahui'), 'confirm shows new recipient, slot and each known or unknown owner');
+      boxes[0].click(); await tick();
+      confirmation.querySelector('[type="submit"]').click(); await tick();
+      check(confirmations.length === 3 && confirmations[2].confirmFingerprintConflicts === true && confirmations[2].confirmMerge === false, 'new recipient POST carries separate conflict approval');
       document.documentElement.dataset.theme = 'light';
       page.scrollTop = 0;
       document.body.dataset.testResult = 'passed';
@@ -209,7 +231,7 @@ for (const size of ['1920,1080', '1280,720', '390,844']) test(`BioStar layout an
   try {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const output = await new Promise((resolve, reject) => {
-      const args = ['--headless', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-background-networking', '--no-proxy-server', '--window-size=' + size, '--virtual-time-budget=15000', '--dump-dom', '--user-data-dir=' + profile];
+      const args = ['--headless', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-background-networking', '--no-proxy-server', '--window-size=' + size, '--virtual-time-budget=20000', '--dump-dom', '--user-data-dir=' + profile];
       if (process.env.BIOSTAR_SCREENSHOT_DIR) args.push('--screenshot=' + join(process.env.BIOSTAR_SCREENSHOT_DIR, 'biostar-' + size.replace(',', '-') + '.png'));
       args.push('http://127.0.0.1:' + server.address().port);
       const child = spawn(browser, args, { timeout: 20000 });

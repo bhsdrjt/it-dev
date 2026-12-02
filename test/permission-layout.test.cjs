@@ -16,6 +16,14 @@ for (const size of ['1280,720', '390,844']) for (const [name, permissions] of Ob
     const check = (ok, label) => { if (!ok) throw Error(label); };
     const visible = node => !!node && node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
     const tick = () => new Promise(resolve => setTimeout(resolve, 150));
+    const clickWhenReady = async selector => {
+      for (let i = 0; i < 20; i++) {
+        const node = document.querySelector(selector);
+        if (visible(node) && !node.disabled) { node.click(); return; }
+        await tick();
+      }
+      throw Error('Control not ready: ' + selector);
+    };
     const calls = [];
     let productivityResponse = 'success';
     let releaseProductivity;
@@ -102,14 +110,14 @@ data = { start: '2026-11-06T06:00:00.000Z', end: '2026-11-07T06:00:00.000Z', asO
       if (permissions.includes('monitoring.view')) {
         check(calls.length === 2 && calls[1].startsWith('/anomalies?'), 'only default monitoring fetches at login');
         if (permissions.includes('transactions.view')) {
-          document.querySelector('.anomaly-open').click(); await tick();
+          await clickWhenReady('.anomaly-open'); await tick();
           document.querySelector('.anomaly-route-transaction').click(); await tick();
           check(document.querySelector('#coal-delivery-number').value === 'FIXTURE', 'first transaction mount receives SK target');
           check(calls.filter(path => path.startsWith('/transactions/timeline?')).length === 1 && document.querySelector('.transaction-summary').textContent.includes('FIXTURE'), 'first monitoring link auto-searches once');
           await open('Anomali transaksi');
         }
         if (permissions.includes('timeline.view')) {
-          document.querySelector('.anomaly-open').click(); await tick();
+          await clickWhenReady('.anomaly-open'); await tick();
           document.querySelector('.anomaly-route-timeline').click(); await tick();
           check(document.querySelector('#history-truck').value === 'TR-10 · #10', 'first history mount receives truck target');
           check(calls.filter(path => path === '/equipments?activeOnly=true').length === 1 && calls.filter(path => path.startsWith('/transactions/truck-history?')).length === 1, 'first truck target loads references and automatically searches once');
@@ -161,8 +169,8 @@ data = { start: '2026-11-06T06:00:00.000Z', end: '2026-11-07T06:00:00.000Z', asO
         check(calls.filter(path => path.startsWith('/productivity/loading-cycle')).length === 2, 'double submit adds only one calculation after auto-load');
         check(document.querySelector('[aria-label="Hasil loading time"]').textContent.includes('75,3 menit'), 'average renders in minutes');
         const cycleResult = document.querySelector('[aria-label="Hasil loading time"]').textContent;
-        check(cycleResult.includes('Asal Loading dengan data') && cycleResult.includes('50% dari sampel durasi'), 'front coverage and local slow percentage render');
-        const stockpileCells = [...document.querySelector('[aria-label="Rata-rata per asal loading"] tbody').rows[1].cells];
+        check(cycleResult.includes('Asal Loading dengan data') && cycleResult.includes('50% dari sampel durasi') && cycleResult.includes('Dibandingkan asal loading masing-masing'), 'loading KPIs show data fronts, local slow percentage and above-average note');
+        const stockpileCells = [...[...document.querySelector('[aria-label="Rata-rata per asal loading"] tbody').rows].find(row => row.textContent.includes('STOCKPILE FIXTURE')).cells];
         check(stockpileCells[7].textContent === '2' && document.querySelector('#productivity-loading thead').textContent.includes('Truck Running'), 'loading shows distinct trucks per front');
         check(stockpileCells[1].textContent === '2' && stockpileCells[2].textContent === '1' && stockpileCells[3].textContent === '1', 'location total equals arrived plus pending SK');
         check(stockpileCells[4].textContent.trim() === '30,13', 'net tonnes render without coverage note');
@@ -209,10 +217,10 @@ data = { start: '2026-11-06T06:00:00.000Z', end: '2026-11-07T06:00:00.000Z', asO
         check(haulingPanel.querySelector('thead').textContent.includes('Truck Running') && haulingRows.every(row => row.cells[8].textContent === '1'), 'hauling shows distinct trucks per route rather than SK count');
         check(visible(haulingPanel) && !visible(document.querySelector('#productivity-loading')), 'hauling tab switches visible panel');
         const haulingKpis = [...haulingPanel.querySelectorAll('.productivity-hauling-kpis > div')].map(item => item.textContent);
-        check(haulingKpis.length === 3 && haulingKpis[0].includes('Rata-rata hauling time') && haulingKpis[0].includes('58,33 menit') && haulingPanel.querySelectorAll('.productivity-hauling-kpis dt')[1].textContent === 'Total' && haulingKpis[1].includes('5 SK') && haulingKpis[1].includes('3 SK dengan waktu terhitung') && haulingKpis[2].includes('Total rute') && haulingKpis[2].includes('4'), 'hauling KPIs show weighted average, total SK and route count');
+        check(haulingKpis.length === 4 && haulingKpis[0].includes('Rata-rata hauling time') && haulingKpis[0].includes('58,33 menit') && haulingPanel.querySelectorAll('.productivity-hauling-kpis dt')[1].textContent === 'Total' && haulingKpis[1].includes('5 SK') && haulingKpis[1].includes('3 SK dengan waktu terhitung') && haulingKpis[2].includes('Total rute') && haulingKpis[2].includes('4') && haulingKpis[3].includes('SK di atas rata-rata') && haulingKpis[3].includes('1 SK'), 'hauling KPIs show weighted average, total SK, route count and above-average SK');
         check(calls.length === beforeTab && periodSelect.value === 'day', 'tabs reuse result and preserve period');
         truckLookupError = true;
-        haulingRows[1].cells[8].querySelector('button').click(); await tick(); await tick(); await tick();
+        haulingRows.find(row => row.cells[1].textContent === 'Belum diisi').cells[8].querySelector('button').click(); await tick(); await tick(); await tick();
         check(document.querySelector('[aria-labelledby="running-trucks-title"] [role="alert"]').textContent.includes('Master gagal dimuat.'), 'truck lookup error is visible');
         truckLookupError = false;
         document.querySelector('[aria-labelledby="running-trucks-title"] [role="alert"] button').click(); await tick(); await tick(); await tick();
@@ -247,27 +255,27 @@ data = { start: '2026-11-06T06:00:00.000Z', end: '2026-11-07T06:00:00.000Z', asO
         check(closeButton.contains(document.elementFromPoint(closeBounds.left + closeBounds.width / 2, closeBounds.top + closeBounds.height / 2)), 'modal close button remains unobstructed after scrolling');
         scrollSpacer.remove();
         closeButton.click(); await tick();
-        check(haulingRows.length === 4 && haulingRows[0].cells[5].textContent === '42,5 menit' && haulingRows[2].cells[5].textContent === '90 menit' && haulingRows[1].cells[5].textContent === '—' && haulingRows[0].cells[7].textContent === '2', 'one row per route preserves averages and sample counts');
-        check(haulingRows[0].cells[3].textContent === '2' && haulingRows[0].cells[4].textContent === '0' && haulingRows[1].cells[3].textContent === '0' && haulingRows[1].cells[4].textContent === '1', 'route arrived and pending counts split per destination');
-        check(haulingRows[0].cells[4].querySelector('button').disabled && haulingRows[1].cells[3].querySelector('button').disabled, 'zero route counts disable drilldown');
+        check(haulingRows.length === 4 && haulingRows[0].cells[5].textContent === '90 menit' && haulingRows[1].cells[5].textContent === '42,5 menit' && haulingRows[2].cells[5].textContent === '—' && haulingRows[1].cells[7].textContent === '2', 'one row per route preserves averages and sample counts');
+        check(haulingRows[1].cells[3].textContent === '2' && haulingRows[1].cells[4].textContent === '0' && haulingRows[2].cells[3].textContent === '0' && haulingRows[2].cells[4].textContent === '1', 'route arrived and pending counts split per destination');
+        check(haulingRows[1].cells[4].querySelector('button').disabled && haulingRows[2].cells[3].querySelector('button').disabled, 'zero route counts disable drilldown');
         const haulingBars = [...haulingPanel.querySelectorAll('.productivity-duration-bar')];
-        check(haulingBars.length === 4 && haulingBars.every(bar => bar.max === 90) && haulingBars[0].value === 42.5, 'route duration bars share scale and preserve real averages');
-        check(haulingRows[0].cells[6].textContent.includes('50% dari sampel waktu') && haulingRows[1].cells[6].textContent.includes('Belum ada sampel'), 'route slow counts show local percentage');
-        check(haulingRows[1].cells[6].querySelector('button').disabled, 'zero slow route count disables drilldown');
-        haulingRows[0].cells[6].querySelector('button').click(); await tick(); await tick(); await tick();
+        check(haulingBars.length === 4 && haulingBars.every(bar => bar.max === 90) && haulingBars[0].value === 90 && haulingBars[1].value === 42.5, 'route duration bars share scale and preserve real averages');
+        check(haulingRows[1].cells[6].textContent.includes('50% dari sampel waktu') && haulingRows[2].cells[6].textContent.includes('Belum ada sampel'), 'route slow counts show local percentage');
+        check(haulingRows[2].cells[6].querySelector('button').disabled, 'zero slow route count disables drilldown');
+        haulingRows[1].cells[6].querySelector('button').click(); await tick(); await tick(); await tick();
         const haulingSlowDialog = document.querySelector('[aria-labelledby="slow-records-title"]');
         check(haulingSlowDialog.open && haulingSlowDialog.textContent.includes('Transaksi di atas avg hauling time') && haulingSlowDialog.textContent.includes('HAUL-78') && haulingSlowDialog.textContent.includes('130 menit') && haulingSlowDialog.textContent.includes('Rata-rata rute'), 'hauling slow modal shows route scope and hauling durations');
         check(!haulingSlowDialog.querySelector('thead').textContent.includes('Loading time'), 'hauling modal omits loading duration column');
         check(['Kosong Kirim', 'Muat Kirim', 'Muat Terima', 'Kosong Terima', '21:10:00.123', '21:30:00.456'].every(text => haulingSlowDialog.textContent.includes(text)), 'hauling slow modal shows all four weighing times including receipt precision');
         check(![...haulingSlowDialog.querySelectorAll('thead th')].some(th => th.textContent.includes('Rata-rata')) && haulingSlowDialog.querySelector('.helper').textContent.includes('Rata-rata rute: 42,5 menit'), 'hauling average shown once above table instead of every row');
         haulingSlowDialog.querySelector('.panel-heading button').click(); await tick();
-        haulingRows[2].querySelector('button').click(); await tick(); await tick(); await tick();
+        haulingRows[0].querySelector('button').click(); await tick(); await tick(); await tick();
         const routeQuery = new URL(calls.at(-1), location.origin).searchParams;
         check(routeQuery.get('locationId') === '6' && routeQuery.get('destination') === 'PORT A', 'hauling route opens scoped SK detail');
         const routeDialog = document.querySelector('[aria-labelledby="loading-records-title"]');
         check(routeDialog.querySelector('thead').textContent.includes('Hauling time') && !routeDialog.querySelector('thead').textContent.includes('Loading time'), 'hauling route modal shows only hauling duration');
         routeDialog.querySelector('.panel-heading button').click(); await tick();
-        for (const [rowIndex, columnIndex, status] of [[2, 3, 'arrived'], [3, 4, 'pending']]) {
+        for (const [rowIndex, columnIndex, status] of [[0, 3, 'arrived'], [3, 4, 'pending']]) {
           haulingRows[rowIndex].cells[columnIndex].querySelector('button').click(); await tick(); await tick(); await tick();
           const statusDialog = document.querySelector('[aria-labelledby="loading-records-title"]');
           check(new URL(calls.at(-1), location.origin).searchParams.get('arrivalStatus') === status, 'hauling status modal preserves ' + status + ' filter');
@@ -276,19 +284,19 @@ data = { start: '2026-11-06T06:00:00.000Z', end: '2026-11-07T06:00:00.000Z', asO
         }
         timeTabs[0].click(); await tick();
         const durationBars = [...document.querySelectorAll('#productivity-loading .productivity-duration-bar')];
-        check(durationBars.length === 2 && durationBars.every(bar => bar.max === 120) && durationBars[0].value === 45.5, 'front duration bars share scale and preserve real averages');
+        check(durationBars.length === 2 && durationBars.every(bar => bar.max === 120) && durationBars[0].value === 120 && durationBars[1].value === 45.5, 'front duration bars share scale and preserve real averages');
         check(!/valid/i.test(cycleResult) && cycleResult.includes('Total'), 'productivity hides validity labels and counts');
         check(!cycleResult.includes('Sehari penuh') && !cycleResult.includes('Data sampai'), 'period label and DB snapshot removed from result');
         check(!cycleResult.includes('Klik jumlah SK untuk detail'), 'per-front hint removed');
         check(cycleResult.includes('75,3 menit') && cycleResult.includes('PIT FIXTURE') && cycleResult.includes('STOCKPILE FIXTURE'), 'average and slow SK remain visible');
         check(cycleResult.includes('120 menit') && cycleResult.includes('PIT FIXTURE') && cycleResult.includes('STOCKPILE FIXTURE'), 'slow SK above the average stays visible with its own duration');
         const productivityPage = document.querySelector('.productivity-page');
-        check(periodSelect.closest('.page-heading'), 'period filter shares page header');
+        check(periodSelect.closest('.productivity-controls')?.previousElementSibling.matches('.page-heading'), 'period filter sits below page header');
         const controls = document.querySelector('.productivity-controls');
         check(controls.scrollWidth <= controls.clientWidth + 1, 'compact filter fits viewport');
         if (innerWidth >= 1100) {
           const tableTop = document.querySelector('[aria-label="Rata-rata per asal loading"]').getBoundingClientRect().top;
-          check(tableTop - productivityPage.getBoundingClientRect().top < 330, 'desktop table starts within compact header budget: ' + Math.round(tableTop - productivityPage.getBoundingClientRect().top) + 'px');
+          check(tableTop > document.querySelector('#productivity-loading .productivity-hauling-kpis').getBoundingClientRect().bottom, 'comparison table follows summary metrics');
         }
         const frontBody = document.querySelector('[aria-label="Rata-rata per asal loading"] tbody');
         const extraRows = Array.from({ length: 30 }, () => frontBody.lastElementChild.cloneNode(true));

@@ -257,6 +257,7 @@ function Dashboard({ api, log, entries, logout, permissions, roles, displayName 
     if (id === apiId || (id && !pcs.some(pc => pc.id === id && pc.online === true))) return;
     setApiId(id);
     setFlag(false);
+    setSendMessage('');
     setError('send', '');
   }
   function selectTruck(value: string) {
@@ -266,6 +267,7 @@ function Dashboard({ api, log, entries, logout, permissions, roles, displayName 
     if (id === equipmentId) return;
     setEquipmentId(id);
     setFlag(false);
+    setSendMessage('');
     setError('send', '');
   }
   async function pingAll(pc?: Pc) {
@@ -281,7 +283,7 @@ function Dashboard({ api, log, entries, logout, permissions, roles, displayName 
   async function send() {
     if (!selected || !equipmentId) return;
     const truck = equipment.find(row => row.EquipmentID === Number(equipmentId));
-    if (!await confirmAction(`Kirim konfigurasi ke ${pcLabel(selected)}?\nTruck: ${truck?.strTruckCN || equipmentId}\nLocationID: 0\nisGenerateCDN: ${flag}\n\nKonfigurasi pada API target akan diperbarui.`)) {
+    if (!await confirmAction(`Kirim konfigurasi ke ${pcLabel(selected)}?\nTruk: ${truck?.strTruckCN ? `${truck.strTruckCN} · ` : ''}#${equipmentId}\nLocationID: 0\nGenerate SK: ${flag ? 'Aktif' : 'Nonaktif'} (isGenerateCDN: ${flag})\n\nKonfigurasi pada API target akan diperbarui.`, 'Kirim konfigurasi')) {
       log('info', 'Pengiriman konfigurasi dibatalkan.');
       return;
     }
@@ -503,12 +505,12 @@ function Dashboard({ api, log, entries, logout, permissions, roles, displayName 
                 </fieldset>
                 <label className="toggle-row">
                   <span>
-                    <strong>Generate SK</strong>
-                    <small>Nilai flag <code>isGenerateCDN</code></small>
+                    <strong>Generate SK yang akan dikirim</strong>
+                    <small><code>isGenerateCDN</code></small>
                   </span>
-                  <input type="checkbox" role="switch" checked={flag} onChange={e => setFlag(e.target.checked)} disabled={busy.send} />
-                  <span className="mono">
-                    {String(flag)}
+                  <input type="checkbox" role="switch" checked={flag} onChange={e => { setFlag(e.target.checked); setSendMessage(''); setError('send', ''); }} disabled={busy.send} />
+                  <span>
+                    {flag ? 'Aktif' : 'Nonaktif'}
                   </span>
                 </label>
                 {(busy.send || sendMessage) && <div className="success dismissible-notice" role="status" aria-live="polite" aria-busy={!!busy.send}>

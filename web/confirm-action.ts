@@ -1,7 +1,7 @@
 let pending = false;
 
 /** Dialog native menjaga focus trap dan Escape; isi pesan selalu berupa teks. */
-export function confirmAction(message: string): Promise<boolean> {
+export function confirmAction(message: string, acceptLabel = 'Ya, lanjutkan'): Promise<boolean> {
   if (pending) return Promise.resolve(false);
   pending = true;
   return new Promise(resolve => {
@@ -28,7 +28,7 @@ export function confirmAction(message: string): Promise<boolean> {
     const accept = document.createElement('button');
     accept.type = 'button';
     accept.className = 'primary';
-    accept.textContent = 'Ya, lanjutkan';
+    accept.textContent = acceptLabel;
     let settled = false;
     const finish = (accepted: boolean) => {
       if (settled) return;

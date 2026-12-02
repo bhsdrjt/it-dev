@@ -270,6 +270,8 @@ for (const size of ['1280,720', '1440,900', '390,844']) test(`workspace ${size}:
         check(sent.body.equipmentID === 10 && sent.body.apiId === 'two' && sent.body.locationID === 0, 'upsert shares truck and API selection');
         const notice = document.querySelector('.configuration .success');
         check(notice && notice.textContent.includes('Berhasil') && notice.textContent.includes('TR-10') && notice.textContent.includes('API Two') && notice.textContent.includes('Tersimpan'), 'upsert success includes truck, target and response');
+        document.querySelector('.configuration [role="switch"]').click(); await tick();
+        check(!document.querySelector('.configuration .success'), 'changing Generate SK clears previous send result');
         upsertFails = true;
         button('Kirim konfigurasi').click(); await tick();
         check(!document.querySelector('.configuration .success') && document.querySelector('.configuration [role="alert"]').textContent.includes('gagal mengonfirmasi'), 'failed retry removes old success and shows error');
@@ -805,7 +807,7 @@ for (const size of ['1280,720', '1440,900', '390,844']) test(`workspace ${size}:
         for (const metric of metrics.children) {
           const rect = metric.getBoundingClientRect();
           check(rect.left >= 0 && rect.right <= innerWidth, 'summary fits viewport');
-          check(getComputedStyle(metric).backgroundColor === 'rgba(0, 0, 0, 0)', 'summary metrics have no pastel card backgrounds');
+          check(getComputedStyle(metric).boxShadow === 'none', 'summary keeps shared flat surface without card shadows');
         }
         check(document.querySelector('.anomaly-table').textContent.includes('Kirim tanpa pasangan 7 hari') && document.querySelector('.anomaly-table').textContent.includes('LoadingLocation Kirim kosong'), 'anomaly table shows both finding codes');
         check(document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight, 'anomaly page fits viewport without page scroll');
@@ -820,6 +822,7 @@ for (const size of ['1280,720', '1440,900', '390,844']) test(`workspace ${size}:
         anomalyAction.click(); await tick();
         const routeDialog = document.querySelector('.anomaly-route-modal[open]');
         check(routeDialog && routeDialog.textContent.includes('AB260029085') && routeDialog.textContent.includes('TR10040'), 'anomaly action opens destination chooser with target');
+        check(routeDialog.querySelector('.anomaly-route-description').textContent.includes('tidak memiliki LoadingLocation') && routeDialog.querySelector('.anomaly-route-facts').textContent.includes('KIRIM_LOADING_LOCATION_KOSONG'), 'detail dialog retains full evidence and code');
         const timelineReads = () => calls.filter(call => call.path.startsWith('/transactions/timeline?')).length;
         const beforeDeepLink = timelineReads();
         routeDialog.querySelector('.anomaly-route-transaction').click(); await tick();
