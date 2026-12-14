@@ -1,8 +1,8 @@
 import { BadRequestException, Body, Controller, Get, NotFoundException, Param, Post, Put, Query, UploadedFile, UseGuards, UseInterceptors, ServiceUnavailableException } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { JwtGuard, RequirePermissions } from './auth';
-import { biostarService, ImportJob, planUserIds } from './biostar';
-import { object, text } from './validation';
+import { biostarService, BiostarUserFilter, BiostarUserPage, BiostarUserSort, ImportJob, planUserIds, userCsv } from './biostar';
+import { object, queryInteger, text } from './validation';
 
 @Controller('biostar/imports')
 @UseGuards(JwtGuard)
@@ -104,5 +104,58 @@ export class BiostarImportController {
   @Get(':id/report')
   report(@Param('id') id: string): ImportJob {
     return biostarService.getReport(id);
+  }
+}
+
+@Controller('biostar/users')
+@UseGuards(JwtGuard)
+@RequirePermissions('biostar.users.view')
+export class BiostarUsersController {
+  @Get('departments')
+  departments(): Promise<string[]> {
+    return biostarService.departments();
+  }
+
+  @Get('export')
+  async export(@Query('department') department?: unknown, @Query('search') search?: unknown, @Query('createdFrom') createdFrom?: unknown, @Query('createdTo') createdTo?: unknown, @Query('sort') sort?: unknown, @Query('direction') direction?: unknown): Promise<{ csv: string; filename: string; truncated: boolean }> {
+    const filters = this.filters({ department, search, createdFrom, createdTo, sort, direction });
+    const { rows, truncated } = await biostarService.credentialExport({ ...filters, sort: sort as BiostarUserSort | undefined, direction: direction as 'asc' | 'desc' | undefined });
+    const stamp = new Date().toISOString().slice(0, 10);
+    return { csv: userCsv(rows), filename: `user-biostar-${stamp}.csv`, truncated };
+  }
+
+  @Get()
+  page(@Query('department') department?: unknown, @Query('search') search?: unknown, @Query('createdFrom') createdFrom?: unknown, @Query('createdTo') createdTo?: unknown, @Query('page') page?: unknown, @Query('pageSize') pageSize?: unknown, @Query('sort') sort?: unknown, @Query('direction') direction?: unknown): Promise<BiostarUserPage> {
+    const filters = this.filters({ department, search, createdFrom, createdTo, sort, direction });
+    const currentPage = page === undefined ? 1 : queryInteger(page, 'page');
+    const size = pageSize === undefined ? 50 : queryInteger(pageSize, 'pageSize');
+    if (currentPage < 1 || currentPage > 10000) throw new BadRequestException('page harus 1–10000.');
+    if (size < 10 || size > 250) throw new BadRequestException('pageSize harus 10–250.');
+    return biostarService.credentialPage({ ...filters, page: currentPage, pageSize: size, sort: sort as BiostarUserSort | undefined, direction: direction as 'asc' | 'desc' | undefined });
+  }
+
+  // Validasi filter dipakai bersama oleh daftar dan ekspor.
+  private filters(query: { department: unknown; search: unknown; createdFrom: unknown; createdTo: unknown; sort: unknown; direction: unknown }): BiostarUserFilter {
+    const optional = (value: unknown, name: string, max: number) => {
+      if (value === undefined || value === '') return undefined;
+      if (typeof value !== 'string' || value.length > max || /[\u0000-\u001f\u007f]/.test(value)) throw new BadRequestException(`${name} maksimal ${max} karakter tanpa karakter kontrol.`);
+      return value;
+    };
+    const date = (value: unknown, name: string) => {
+      if (value === undefined || value === '') return undefined;
+      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value) throw new BadRequestException(`${name} harus tanggal valid YYYY-MM-DD.`);
+      return value;
+    };
+    const createdFrom = date(query.createdFrom, 'createdFrom');
+    const createdTo = date(query.createdTo, 'createdTo');
+    if (createdFrom && createdTo && createdTo < createdFrom) throw new BadRequestException('createdTo tidak boleh sebelum createdFrom.');
+    const sorts = ['name', 'department', 'createdAt', 'fingerprint', 'csn'] as const;
+    if (query.sort !== undefined && !sorts.includes(query.sort as (typeof sorts)[number])) throw new BadRequestException(`sort harus ${sorts.join(', ')}.`);
+    if (query.direction !== undefined && query.direction !== 'asc' && query.direction !== 'desc') throw new BadRequestException('direction harus asc atau desc.');
+    return {
+      department: optional(query.department, 'department', 512)?.trim() || undefined,
+      search: optional(query.search, 'search', 255)?.trim() || undefined,
+      createdFrom, createdTo,
+    };
   }
 }

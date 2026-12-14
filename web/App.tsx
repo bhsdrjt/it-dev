@@ -1,5 +1,6 @@
 import { HaulingProductivity } from './HaulingProductivity';
 import { BiostarImport } from './BiostarImport';
+import { BiostarUsers } from './BiostarUsers';
 import { AccessManagement } from './AccessManagement';
 import { PermissionsContext, pagePermissions } from './permissions';
 import { UserAudit } from './UserAudit';
@@ -54,6 +55,7 @@ const menuIcons = {
   history: 'M3 16V7a1 1 0 0 1 1-1h9v10H3zm10 0h4l3 3v-3h1a1 1 0 0 0 0-2h-1v-3M6.5 19a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zm10 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z',
   calory: 'M12 3c1 3 4 4 4 8a4 4 0 0 1-8 0c0-2 1-3 2-4 0 1.5.8 2.2 1.6 2.5C11.2 7.5 11.4 5 12 3z',
   import: 'M12 3v12m-4-4 4 4 4-4M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4',
+  users: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M22 21v-2a4 4 0 0 0-3-3.8M16 3.1a4 4 0 0 1 0 7.8',
 } as const;
 function MenuIcon({ name }: { name: keyof typeof menuIcons }) {
   return <svg className="sidebar-icon" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false"><path d={menuIcons[name]} /></svg>;
@@ -71,6 +73,7 @@ function App() {
   }, []);
   const logout = useCallback(() => {
     sessionStorage.removeItem('token');
+    sessionStorage.removeItem('page');
     setToken('');
     setProfile(null);
     setEntries([]);
@@ -174,16 +177,25 @@ function Dashboard({ api, log, entries, logout, permissions, roles, displayName 
   const isAdmin = roles.includes('admin');
   type Page = keyof typeof pagePermissions | 'audit';
   const firstPage: Page | undefined = (Object.keys(pagePermissions) as (keyof typeof pagePermissions)[]).find(key => can(pagePermissions[key])) ?? (isAdmin ? 'audit' : undefined);
-  const [page, updatePage] = useState<Page>(firstPage ?? 'activity');
-  const [monitoringOpen, setMonitoringOpen] = useState(() => firstPage === 'anomalies' || firstPage === 'hauling-productivity');
-  const [analysisOpen, setAnalysisOpen] = useState(() => firstPage === 'transactions' || firstPage === 'truck-history');
+  // Restore menu terakhir yang dibuka; hanya bila izinnya masih berlaku.
+  const allowed = (next: Page) => next === 'audit' ? isAdmin : can(pagePermissions[next]);
+  const savedPage = (() => {
+    const saved = sessionStorage.getItem('page') as Page | null;
+    if (!saved) return undefined;
+    return saved === 'audit' || saved in pagePermissions ? saved : undefined;
+  })();
+  const initialPage: Page | undefined = savedPage && allowed(savedPage) ? savedPage : firstPage;
+  const [page, updatePage] = useState<Page>(initialPage ?? 'activity');
+  const [monitoringOpen, setMonitoringOpen] = useState(() => initialPage === 'anomalies' || initialPage === 'hauling-productivity');
+  const [analysisOpen, setAnalysisOpen] = useState(() => initialPage === 'transactions' || initialPage === 'truck-history');
   // Keep visited pages mounted so drafts/results survive navigation; unopened pages do no work.
-  const [visited, setVisited] = useState(() => new Set<Page>(firstPage ? [firstPage] : []));
+  const [visited, setVisited] = useState(() => new Set<Page>(initialPage ? [initialPage] : []));
   const setPage = (next: Page) => {
-    if (!(next === 'audit' ? isAdmin : can(pagePermissions[next]))) return;
+    if (!allowed(next)) return;
     if (next === 'anomalies' || next === 'hauling-productivity') setMonitoringOpen(true);
     if (next === 'transactions' || next === 'truck-history') setAnalysisOpen(true);
     setVisited(old => old.has(next) ? old : new Set([...old, next]));
+    sessionStorage.setItem('page', next);
     updatePage(next);
   };
   const equipmentVisited = visited.has('equipment');
@@ -313,7 +325,7 @@ function Dashboard({ api, log, entries, logout, permissions, roles, displayName 
     });
   }
   const pcRows = pcs.filter(pc => `${pc.apiName} ${pc.ipAPI} ${pc.locationIDs.map(id => `${id} ${locations.find(l => l.LocationID === id)?.strLocationName || ''}`).join(' ')}`.toLowerCase().includes(pcSearch.toLowerCase()));
-  const pageLabel = { equipment: 'Equipment checks', transactions: 'Analisa transaksi', anomalies: 'Anomali transaksi', 'truck-history': 'Timeline truck', 'coal-calory': 'Coal calory', activity: 'Activity log', access: 'Manajemen akses', 'biostar-import': 'Import Biostar', 'hauling-productivity': 'Durasi Angkut', audit: 'User Audit' } as const;
+  const pageLabel = { equipment: 'Equipment checks', transactions: 'Analisa transaksi', anomalies: 'Anomali transaksi', 'truck-history': 'Timeline truck', 'coal-calory': 'Coal calory', activity: 'Activity log', access: 'Manajemen akses', 'biostar-import': 'Import Biostar', 'biostar-users': 'User Biostar', 'hauling-productivity': 'Durasi Angkut', audit: 'User Audit' } as const;
   return <div className="workspace">
     <aside className="sidebar">
       <a className="brand" href="#workspace" onClick={() => firstPage && setPage(firstPage)}><span className="brand-mark">IT</span> DEV OPS</a>
@@ -336,6 +348,7 @@ function Dashboard({ api, log, entries, logout, permissions, roles, displayName 
         <button hidden={!can('equipment.view')} aria-current={page === 'equipment' ? 'page' : undefined} onClick={() => setPage('equipment')}><MenuIcon name="equipment" /> Equipment checks</button>
         <button hidden={!can('coal.view')} aria-current={page === 'coal-calory' ? 'page' : undefined} onClick={() => setPage('coal-calory')}><MenuIcon name="calory" /> Coal calory</button>
         {can('biostar.import') && <button className="biostar-nav" aria-current={page === 'biostar-import' ? 'page' : undefined} onClick={() => setPage('biostar-import')}><MenuIcon name="import" /> Import Biostar</button>}
+        {can('biostar.users.view') && <button aria-current={page === 'biostar-users' ? 'page' : undefined} onClick={() => setPage('biostar-users')}><MenuIcon name="users" /> User Biostar</button>}
         {can('access.manage') && <button aria-current={page === 'access' ? 'page' : undefined} onClick={() => setPage('access')}><MenuIcon name="access" /> Manajemen akses</button>}
         {isAdmin && <button aria-current={page === 'audit' ? 'page' : undefined} onClick={() => setPage('audit')}><MenuIcon name="audit" /> User Audit</button>}
         <button hidden={!can('activity.view')} aria-current={page === 'activity' ? 'page' : undefined} onClick={() => setPage('activity')}><MenuIcon name="activity" /> Activity log</button>
@@ -570,6 +583,7 @@ function Dashboard({ api, log, entries, logout, permissions, roles, displayName 
       }} />}
       {page === 'access' && can('access.manage') && <AccessManagement api={api} />}
       {page === 'biostar-import' && can('biostar.import') && <BiostarImport api={api} />}
+      {page === 'biostar-users' && can('biostar.users.view') && <BiostarUsers api={api} />}
       {page === 'audit' && isAdmin && <UserAudit api={api} />}
     </main>
     {editor && <PcEditor pc={editor} locations={locations} disabled={!!errors.locations || busy.locations} api={api} log={log} close={() => setEditor(null)} saved={pc => {

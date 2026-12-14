@@ -258,7 +258,7 @@
 @media(max-height:700px){.equipment-page,.workspace .productivity-page,.workspace .anomaly-page{gap:8px}.workspace main{--page-padding-y:10px;padding-block:var(--page-padding-y)}.workspace .page-heading .eyebrow{display:none}.workspace .summary{padding:6px 0}.workspace .configuration .form-body{gap:8px}.workspace .configuration .lookup-box{gap:4px}}
 
 /* Coal calory: panel tunggal mengisi sisa tinggi halaman. */
-.coal-calory-panel{flex:1;min-height:0}.sort-header{display:inline-flex;align-items:center;gap:3px;background:none;border:0;padding:0;min-height:0;font:inherit;font-size:inherit;font-weight:inherit;color:inherit;letter-spacing:inherit;text-transform:inherit;cursor:pointer}.sort-header:hover:not(:disabled){background:none;text-decoration:underline}th[aria-sort="ascending"] .sort-header,th[aria-sort="descending"] .sort-header{color:var(--accent)}.import-preview{max-height:150px;overflow:auto;padding:8px 10px;background:#f2f4f6;border:1px solid #dae0e5;border-radius:4px;font-size:10px;line-height:1.7;display:flex;flex-direction:column;gap:2px}
+.coal-calory-panel{flex:1;min-height:0}.biostar-users-panel{flex:1;min-height:0}.sort-header{display:inline-flex;align-items:center;gap:3px;background:none;border:0;padding:0;min-height:0;font:inherit;font-size:inherit;font-weight:inherit;color:inherit;letter-spacing:inherit;text-transform:inherit;cursor:pointer}.sort-header:hover:not(:disabled){background:none;text-decoration:underline}th[aria-sort="ascending"] .sort-header,th[aria-sort="descending"] .sort-header{color:var(--accent)}.import-preview{max-height:150px;overflow:auto;padding:8px 10px;background:#f2f4f6;border:1px solid #dae0e5;border-radius:4px;font-size:10px;line-height:1.7;display:flex;flex-direction:column;gap:2px}
 /* Anomaly dashboard: shared brand tokens; page owns vertical scrolling. */
 .anomaly-view{height:100%;min-height:0;display:flex;flex-direction:column}
 .anomaly-page,.anomaly-route-modal{--anomaly-critical-row:var(--danger-soft);--anomaly-priority:var(--warning-soft);--anomaly-priority-text:var(--warning);--anomaly-priority-border:var(--warning-border);--anomaly-chart-critical:var(--danger);--anomaly-chart-warning:var(--warning);color:var(--text)}
@@ -477,6 +477,43 @@
 .biostar-confirm .form-body{display:flex;flex-direction:column;gap:18px;padding:24px}
 .biostar-confirm .form-body p{margin:0}
 .biostar-confirm .biostar-meta{grid-template-columns:minmax(0,1fr);padding:16px;background:var(--surface-hover);border:1px solid var(--border-soft);border-radius:var(--radius)}
+/* User Biostar: ringkasan 4 KPI, avatar inisial, bar finger, badge CSN. */
+.biostar-users-page .biostar-users-summary{grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding:0;border:0}
+/* Awalan .workspace menimpa .workspace .summary>div / strong yang lebih spesifik. */
+.workspace .biostar-users-summary>div{border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--surface);padding:20px 22px;flex-direction:column;align-items:flex-start;justify-content:flex-start;gap:6px}
+/* Ringkasan umum menghapus border kartu terakhir; KPI di sini semua berkotak. */
+.workspace .biostar-users-summary>div:last-of-type{border:1px solid var(--border)}
+.workspace .biostar-users-summary>div:first-child{padding-left:22px}
+.workspace .biostar-users-summary span{font-size:11px;letter-spacing:.4px;text-transform:uppercase;color:var(--muted)}
+.workspace .biostar-users-summary strong{font-size:28px;line-height:1.1}
+.biostar-users-filters form{display:flex;align-items:flex-end;gap:8px;flex:1;min-width:0}
+.biostar-users-filters form label{flex:1;min-width:0}
+.biostar-users-table table{width:100%;table-layout:fixed}
+/* Header panel ringkas: hanya padding dan margin, ukuran teks dibiarkan. */
+.workspace .biostar-users-panel>.panel-heading{padding:6px 14px;gap:8px}
+.workspace .biostar-users-panel>.panel-heading h2{margin:0;line-height:1.3}
+/* Lebar kolom tetap: sorting tidak mengubah ukuran kolom. */
+.biostar-users-table th:nth-child(1){width:28%}
+.biostar-users-table th:nth-child(2){width:30%}
+.biostar-users-table th:nth-child(3){width:180px}
+.biostar-users-table th:nth-child(4){width:140px}
+.biostar-users-table th:nth-child(5){width:110px}
+.biostar-users-table thead th{font-size:12px;font-weight:600;color:var(--text);padding-block:14px}
+.biostar-users-table .sort-header{width:100%;justify-content:flex-start;font-size:12px}
+.biostar-users-table th:first-child,.biostar-users-table td:first-child{padding-left:14px}
+.biostar-users-table tbody td{overflow:hidden;text-overflow:ellipsis}
+.sort-arrow{display:inline-block;width:10px;text-align:center}
+.biostar-user{display:flex;align-items:center;gap:10px;min-width:0}
+.biostar-user>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.biostar-avatar{display:grid;place-items:center;flex-shrink:0;width:26px;height:26px;border-radius:50%;background:var(--accent-soft);color:var(--accent);font:600 10px Consolas,monospace;letter-spacing:.5px}
+.biostar-finger{display:inline-flex;align-items:center;gap:8px}
+.biostar-finger-bar{display:inline-flex;gap:2px}
+.biostar-finger-bar i{width:4px;height:12px;border-radius:1px;background:var(--border)}
+.biostar-finger-bar i.on{background:var(--accent)}
+.biostar-csn{display:inline-flex;align-items:center;padding:3px 8px;border-radius:999px;border:1px solid var(--border-soft);background:var(--surface-raised);color:var(--muted);font-size:10px;font-weight:600;white-space:nowrap}
+.biostar-csn.ok{background:var(--success-soft);border-color:var(--success-border);color:var(--success)}
+@media(max-width:1100px){.biostar-users-page .biostar-users-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:700px){.biostar-users-page .biostar-users-summary{grid-template-columns:minmax(0,1fr);gap:8px}.biostar-users-filters{flex-wrap:wrap}.biostar-users-filters form{flex-basis:100%}.biostar-finger-bar{display:none}}
 @media(max-width:1000px){.biostar-meta{grid-template-columns:repeat(3,minmax(0,1fr))}.biostar-meta>div:first-child{grid-column:1/-1}}
 @media(max-width:700px){.sidebar nav button.biostar-nav{flex-direction:column;gap:6px;overflow-wrap:normal;font-size:9px}.sidebar-submenu{margin-left:0;padding-left:4px}.sidebar nav .sidebar-submenu button{padding:8px 2px;font-size:9px}.sidebar nav .sidebar-group-toggle:after{display:none}}
 @media(max-width:600px){.biostar-import-page{gap:14px;padding-right:2px}.biostar-import-page .biostar-card{padding:16px}.biostar-import-page .biostar-form fieldset{grid-template-columns:minmax(0,1fr)}.biostar-import-page .biostar-form button{grid-column:1;grid-row:3;width:100%}.biostar-meta{grid-template-columns:minmax(0,1fr)}.biostar-summary{gap:12px 20px}.biostar-actions>button{flex:1 1 100%}.biostar-confirm .form-body{padding:16px}.biostar-confirm .panel-heading{padding:16px}}

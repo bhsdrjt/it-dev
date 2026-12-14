@@ -721,6 +721,47 @@ function toDateOrNull(value: string | null): Date | null {
 
 // ---------- Service ----------
 
+export type BiostarUserRow = {
+  usrUid: number;
+  name: string | null;
+  department: string | null;
+  createdAt: Date | null;
+  fingerprintCount: number;
+  csnCount: number;
+};
+export type BiostarUserStats = { totalUsers: number; totalDepartments: number; totalCsn: number; totalFinger: number };
+export type BiostarUserFilter = { department?: string; search?: string; createdFrom?: string; createdTo?: string };
+export type BiostarUserSort = 'name' | 'department' | 'createdAt' | 'fingerprint' | 'csn';
+export type BiostarUserPage = { rows: BiostarUserRow[]; total: number; page: number; pageSize: number; stats: BiostarUserStats };
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_\[]/g, match => `\\${match}`);
+}
+
+export const USER_EXPORT_LIMIT = 50000;
+
+function mapUserRow(row: Record<string, unknown>): BiostarUserRow {
+  return {
+    usrUid: Number(row.usrUid), name: (row.name as string | null) ?? null, department: (row.department as string | null) ?? null,
+    createdAt: (row.createdAt as Date | null) ?? null, fingerprintCount: Number(row.fingerprintCount ?? 0), csnCount: Number(row.csnCount ?? 0),
+  };
+}
+
+// CSV UTF-8 (BOM ditambahkan frontend) agar Excel membaca nama/kartu dengan benar; tidak ada dependency Excel.
+// ponytail: CSV dibuka langsung Excel; ganti ke XLSX asli bila butuh format/kolom bertipe.
+export function userCsv(rows: BiostarUserRow[]): string {
+  const cell = (value: string) => /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+  const stamp = (value: Date | null) => value ? new Date(value).toISOString().slice(0, 19).replace('T', ' ') : '';
+  const lines = ['Nama,Department,Created,Finger,CSN'];
+  for (const row of rows) lines.push([cell(row.name ?? ''), cell(row.department ?? ''), stamp(row.createdAt), row.fingerprintCount, row.csnCount].join(','));
+  return lines.join('\r\n') + '\r\n';
+}
+
+// Whitelist kolom sort; nilai dari query tidak pernah masuk SQL.
+const USER_SORT_COLUMNS: Record<BiostarUserSort, string> = {
+  name: 'c.NM', department: 'c.DEPARTMENT', createdAt: 'c.CREATEDT', fingerprint: 'c.fingerprintCount', csn: 'c.csnCount',
+};
+
 @Injectable()
 export class BiostarService {
   private jobs = new Map<string, ImportJob>();
@@ -1248,6 +1289,109 @@ export class BiostarService {
 
   getReport(jobId: string): ImportJob {
     return this.getJob(jobId);
+  }
+
+  // Daftar department aktif untuk filter menu User Biostar.
+  async departments(): Promise<string[]> {
+    const pool = await this.biostarConnect();
+    const result = await pool.request().query(`SELECT DISTINCT DEPARTMENT AS department FROM dbo.T_USR
+      WHERE ISNULL(DEL, 'N') <> 'Y' AND NULLIF(LTRIM(RTRIM(DEPARTMENT)), '') IS NOT NULL
+      ORDER BY department`);
+    return result.recordset.map(row => String(row.department));
+  }
+
+  // Halaman user: sort diterapkan ke seluruh data di SQL.
+  // Sort nama/department/created memakai pagination murah (count dihitung hanya untuk halaman);
+  // sort finger/CSN menghitung count semua user dulu agar urutan benar lintas halaman.
+  async credentialPage(filter: BiostarUserFilter & { page: number; pageSize: number; sort?: BiostarUserSort; direction?: 'asc' | 'desc' }): Promise<BiostarUserPage> {
+    const pool = await this.biostarConnect();
+    const filterSql = this.userFilter(filter);
+    const stats = (await filterSql.bind(pool.request()).query(`SELECT
+        COUNT(*) AS totalUsers,
+        COUNT(DISTINCT NULLIF(LTRIM(RTRIM(u.DEPARTMENT)), '')) AS totalDepartments,
+        (SELECT COUNT(DISTINCT c.CRDCSN) FROM dbo.T_USRCRD uc JOIN dbo.T_CRD c ON c.CRDUID = uc.CRDUID
+          JOIN dbo.T_USR su ON su.USRUID = uc.USRUID
+          WHERE ISNULL(su.DEL, 'N') <> 'Y' AND NULLIF(LTRIM(RTRIM(c.CRDCSN)), '') IS NOT NULL) AS totalCsn,
+        (SELECT COUNT(*) FROM dbo.T_FNGPTMPL f JOIN dbo.T_USR su ON su.USRUID = f.USRUID
+          WHERE ISNULL(su.DEL, 'N') <> 'Y') AS totalFinger
+      FROM dbo.T_USR u WHERE ${filterSql.where}`)).recordset[0] ?? {};
+    const total = Number(stats.totalUsers ?? 0);
+    const offset = (filter.page - 1) * filter.pageSize;
+    const sort = filter.sort ?? 'name';
+    const direction = filter.direction === 'desc' ? 'DESC' : 'ASC';
+    const byCount = sort === 'fingerprint' || sort === 'csn';
+    const column = byCount ? (sort === 'fingerprint' ? 'fingerprintCount' : 'csnCount')
+      : sort === 'department' ? 'DEPARTMENT' : sort === 'createdAt' ? 'CREATEDT' : 'NM';
+    const result = await filterSql.bind(pool.request()).input('offset', sql.Int, offset).input('pageSize', sql.Int, filter.pageSize)
+      .query(byCount ? `;WITH c AS (
+        SELECT u.USRUID, u.NM, u.DEPARTMENT, u.CREATEDT,
+          (SELECT COUNT(*) FROM dbo.T_FNGPTMPL f WHERE f.USRUID = u.USRUID) AS fingerprintCount,
+          (SELECT COUNT(DISTINCT cr.CRDCSN) FROM dbo.T_USRCRD uc JOIN dbo.T_CRD cr ON cr.CRDUID = uc.CRDUID
+            WHERE uc.USRUID = u.USRUID AND NULLIF(LTRIM(RTRIM(cr.CRDCSN)), '') IS NOT NULL) AS csnCount
+        FROM dbo.T_USR u WHERE ${filterSql.where}
+      )
+      SELECT c.USRUID AS usrUid, c.NM AS name, c.DEPARTMENT AS department, c.CREATEDT AS createdAt,
+        c.fingerprintCount, c.csnCount
+      FROM c ORDER BY c.${column} ${direction}, c.USRUID
+      OFFSET @offset ROWS FETCH NEXT @pageSize ROWS ONLY` : `;WITH p AS (
+        SELECT u.USRUID, u.NM, u.DEPARTMENT, u.CREATEDT
+        FROM dbo.T_USR u WHERE ${filterSql.where}
+        ORDER BY u.${column} ${direction}, u.USRUID
+        OFFSET @offset ROWS FETCH NEXT @pageSize ROWS ONLY
+      )
+      SELECT p.USRUID AS usrUid, p.NM AS name, p.DEPARTMENT AS department, p.CREATEDT AS createdAt,
+        (SELECT COUNT(*) FROM dbo.T_FNGPTMPL f WHERE f.USRUID = p.USRUID) AS fingerprintCount,
+        (SELECT COUNT(DISTINCT cr.CRDCSN) FROM dbo.T_USRCRD uc JOIN dbo.T_CRD cr ON cr.CRDUID = uc.CRDUID
+          WHERE uc.USRUID = p.USRUID AND NULLIF(LTRIM(RTRIM(cr.CRDCSN)), '') IS NOT NULL) AS csnCount
+      FROM p ORDER BY p.${column} ${direction}, p.USRUID`);
+    return {
+      rows: result.recordset.map(mapUserRow),
+      total, page: filter.page, pageSize: filter.pageSize,
+      stats: {
+        totalUsers: total,
+        totalDepartments: Number(stats.totalDepartments ?? 0),
+        totalCsn: Number(stats.totalCsn ?? 0),
+        totalFinger: Number(stats.totalFinger ?? 0),
+      },
+    };
+  }
+
+  // Ekspor semua baris filter yang sama (tanpa pagination), dibatasi USER_EXPORT_LIMIT.
+  async credentialExport(filter: BiostarUserFilter & { sort?: BiostarUserSort; direction?: 'asc' | 'desc' }): Promise<{ rows: BiostarUserRow[]; truncated: boolean }> {
+    const pool = await this.biostarConnect();
+    const filterSql = this.userFilter(filter);
+    const result = await filterSql.bind(pool.request()).input('limit', sql.Int, USER_EXPORT_LIMIT + 1)
+      .query(`;WITH c AS (
+        SELECT u.USRUID, u.NM, u.DEPARTMENT, u.CREATEDT,
+          (SELECT COUNT(*) FROM dbo.T_FNGPTMPL f WHERE f.USRUID = u.USRUID) AS fingerprintCount,
+          (SELECT COUNT(DISTINCT cr.CRDCSN) FROM dbo.T_USRCRD uc JOIN dbo.T_CRD cr ON cr.CRDUID = uc.CRDUID
+            WHERE uc.USRUID = u.USRUID AND NULLIF(LTRIM(RTRIM(cr.CRDCSN)), '') IS NOT NULL) AS csnCount
+        FROM dbo.T_USR u WHERE ${filterSql.where}
+      )
+      SELECT TOP (@limit) c.USRUID AS usrUid, c.NM AS name, c.DEPARTMENT AS department, c.CREATEDT AS createdAt,
+        c.fingerprintCount, c.csnCount
+      FROM c ORDER BY ${USER_SORT_COLUMNS[filter.sort ?? 'name']} ${filter.direction === 'desc' ? 'DESC' : 'ASC'}, c.USRUID`);
+    const rows = result.recordset.map(mapUserRow);
+    return { rows: rows.slice(0, USER_EXPORT_LIMIT), truncated: rows.length > USER_EXPORT_LIMIT };
+  }
+
+  private userFilter(filter: BiostarUserFilter): { where: string; bind: (request: sql.Request) => sql.Request } {
+    const conditions = [`ISNULL(u.DEL, 'N') <> 'Y'`];
+    if (filter.department !== undefined) conditions.push('u.DEPARTMENT = @department');
+    if (filter.search !== undefined) conditions.push(`u.NM LIKE @search ESCAPE '\\'`);
+    // Tanggal dikirim sebagai YYYY-MM-DD; batas akhir inklusif seluruh hari.
+    if (filter.createdFrom !== undefined) conditions.push('u.CREATEDT >= @createdFrom');
+    if (filter.createdTo !== undefined) conditions.push('u.CREATEDT < DATEADD(day, 1, @createdTo)');
+    return {
+      where: conditions.join(' AND '),
+      bind: (request: sql.Request) => {
+        if (filter.department !== undefined) request.input('department', sql.NVarChar(512), filter.department);
+        if (filter.search !== undefined) request.input('search', sql.NVarChar(512), `%${escapeLike(filter.search)}%`);
+        if (filter.createdFrom !== undefined) request.input('createdFrom', sql.Date, filter.createdFrom);
+        if (filter.createdTo !== undefined) request.input('createdTo', sql.Date, filter.createdTo);
+        return request;
+      },
+    };
   }
 
   private lastIdentity(result: any): number {
