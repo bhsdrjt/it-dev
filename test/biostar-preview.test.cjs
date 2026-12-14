@@ -158,13 +158,13 @@ async function withTransaction(target, run) {
   }
 }
 
-test('unique 85% name match merges new fingerprint and CSN into confirmed target UID only', async () => {
+test('unique exact name match merges new fingerprint and CSN into confirmed target UID only', async () => {
   const target = mergeTarget();
   target.users[0].NM = 'abcdefghijklmnopqrst';
   target.users.push({ ...target.users[0], NM: 'Unrelated', USRID: '901', USRUID: 91 });
   const { service, job } = await parseMerge(target, {
     ...mergeFiles,
-    'users.csv': 'source_usr_uid,USRID,NM\n1006,4,ABCDEFGHIJKLMNOPQXYZ\n', // 17 of 20 characters match after normalization
+    'users.csv': 'source_usr_uid,USRID,NM\n1006,4,ABCDEFGHIJKLMNOPQRST\n', // exact after normalization
     'fingerprints.csv': mergeFiles['fingerprints.csv'].replace('1006,0,N', '1006,2,N'), // identical pair, different index
   });
   const preview = job.preview.users[0];
@@ -193,16 +193,46 @@ test('unique 85% name match merges new fingerprint and CSN into confirmed target
   });
 });
 
-test('below 85% creates a new user instead of merging credentials', async () => {
+test('near match below exact equality creates a new user instead of merging credentials', async () => {
   const target = mergeTarget();
   target.users[0].NM = 'abcdefghijklm';
   const { job } = await parseMerge(target, {
     ...mergeFiles,
-    'users.csv': 'source_usr_uid,USRID,NM\n1006,4,abcdefghijkxy\n', // 11/13 rounds to 85% but is below threshold
+    'users.csv': 'source_usr_uid,USRID,NM\n1006,4,abcdefghijkxy\n', // 11/13 characters match, not exact
   });
   assert.equal(job.preview.users[0].status, 'Tetap');
   assert.equal(job.preview.users[0].targetUsrId, '4');
   assert.equal(job.preview.mergeCount, 0);
+});
+
+test('exact name after normalization merges, differing case and spacing ignored', async () => {
+  const target = mergeTarget();
+  target.users[0].NM = '  Budi   Santoso ';
+  const { job } = await parseMerge(target, {
+    ...mergeFiles,
+    'users.csv': 'source_usr_uid,USRID,NM\n1006,4,budi santoso\n',
+  });
+  assert.equal(job.preview.users[0].status, 'Digabung');
+  assert.equal(job.preview.users[0].targetUsrUid, 90);
+});
+
+test('excluded users are never imported and their consents are not required', async () => {
+  const target = mergeTarget();
+  const { service, job } = await parseMerge(target, {
+    ...mergeFiles,
+    'users.csv': 'source_usr_uid,USRID,NM\n1006,4,Fixture\n1007,5,New Guy\n',
+  });
+  assert.deepEqual(job.preview.users.map(u => u.status), ['Digabung', 'Tetap']);
+  await assert.rejects(service.confirm(job.id, 1, false, false, ['nope']), /tidak ada di preview/i);
+  await service.confirm(job.id, 1, false, false, ['1006']); // merge excluded: no merge consent needed
+  await withTransaction(target, async state => {
+    await service.startImport(job.id);
+    const users = state.inserts.filter(i => i.text.startsWith('INSERT INTO dbo.T_USR'));
+    assert.equal(users.length, 1);
+    assert.equal(users[0].params.u0, '5');
+    assert.ok(!state.inserts.some(i => /T_FNGPTMPL|T_CRD|T_USRCRD/.test(i.text)));
+    assert.ok(state.committed);
+  });
 });
 
 test('new fingerprint alone on a free index is enough to merge', async () => {
@@ -392,7 +422,7 @@ test('normalized name matches; existing owner with only duplicate credentials sk
 });
 
 for (const [label, mutate] of [
-  ['ambiguous name despite exact match', t => t.users.push({ ...t.users[0], NM: 'Fixtura', USRUID: 91, USRID: '901' })],
+  ['ambiguous name despite exact match', t => t.users.push({ ...t.users[0], NM: 'Fixture', USRUID: 91, USRID: '901' })],
   ['inactive user', t => { t.users[0].DEL = 'Y'; }],
   ['group user', t => { t.users[0].ISUSRGR = 'Y'; }],
   ['invalid identity', t => { t.users[0].USRUID = null; }],
@@ -566,7 +596,7 @@ test('controller validates explicit merge confirmation boolean', async () => {
     assert.equal(calls.length, 0);
     await controller.confirm('fixture', { revision: 1, confirmMerge: true });
     await controller.confirm('fixture', { revision: 1, confirmFingerprintConflicts: true });
-    assert.deepEqual(calls, [['fixture', 1, true, false], ['fixture', 1, false, true]]);
+    assert.deepEqual(calls, [['fixture', 1, true, false, []], ['fixture', 1, false, true, []]]);
   } finally { biostarService.confirm = original; }
 });
 
@@ -617,7 +647,7 @@ test('foreign fingerprint appearing after confirmation blocks even safe CSN befo
 
 test('multiple source users mapping to one target skip both whole users; safe user retains shared card', async () => {
   const { service, job, target } = await parseMerge(mergeTarget(), {
-    'users.csv': 'source_usr_uid,USRID,NM\n1,4,Fixture\n2,5,Fixtura\n3,6,Other\n',
+    'users.csv': 'source_usr_uid,USRID,NM\n1,4,Fixture\n2,5,Fixture\n3,6,Other\n',
     'fingerprints.csv': 'source_usr_uid,FNGPIDX,DUR,TMPL0,TMPL1,CHS,LSTMOD\n1,1,N,Yw==,ZA==,,\n2,2,N,ZQ==,Zg==,,\n',
     'cards.csv': 'source_crd_uid,CRDTYPUID,CRDCSN,ASMUID,WGDFMUID,WGDFMTVER\n10,0,SHARED,,,\n11,0,UNSAFE_ONLY,,,\n',
     'user_cards.csv': 'source_usr_uid,source_crd_uid,IDX,ISSDDT,EXPDT,ISSDCNT,CRDMSK,PRDSTDT,PRDEDDT\n1,10,1,,,,,,\n2,11,2,,,,,,\n3,10,0,,,,,,\n',

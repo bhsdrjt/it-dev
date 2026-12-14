@@ -88,7 +88,11 @@ export class BiostarImportController {
     if (typeof revision !== 'number' || !Number.isFinite(revision) || revision < 0) throw new BadRequestException('Revisi wajib diisi.');
     if (data.confirmMerge !== undefined && typeof data.confirmMerge !== 'boolean') throw new BadRequestException('confirmMerge harus boolean.');
     if (data.confirmFingerprintConflicts !== undefined && typeof data.confirmFingerprintConflicts !== 'boolean') throw new BadRequestException('confirmFingerprintConflicts harus boolean.');
-    return biostarService.confirm(id, revision, data.confirmMerge === true, data.confirmFingerprintConflicts === true);
+    const excluded = data.excluded ?? [];
+    if (!Array.isArray(excluded) || excluded.length > 100000 || excluded.some(value => typeof value !== 'string' || !value || value.length > 200)) {
+      throw new BadRequestException('excluded harus array ID user (string) maksimal 100000.');
+    }
+    return biostarService.confirm(id, revision, data.confirmMerge === true, data.confirmFingerprintConflicts === true, excluded as string[]);
   }
 
   @Post(':id/cancel')

@@ -351,6 +351,7 @@ export type ImportJob = {
   original?: ParsedPackage;
   mergeState?: Record<string, string>;
   approvedTargets?: { sourceUsrUid: string; targetUsrId: string; targetUsrUid?: number; fingerprintConflicts?: FingerprintConflict[] }[];
+  excluded?: string[];
 };
 
 export type ImportSummary = {
@@ -422,27 +423,13 @@ function copyPackage(parsed: ParsedPackage): ParsedPackage {
     preview: { ...parsed.preview, users: parsed.preview.users.map(u => ({ ...u })) } };
 }
 
-function normalizedName(name: string | null): string[] {
-  return Array.from((name ?? '').normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase());
+function normalizedName(name: string | null): string {
+  return (name ?? '').normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
 }
 
-// Levenshtein over Unicode code points; compare integer distance, not rounded percentages.
-function namesMatch(a: string[], b: string[]): boolean {
-  const limit = Math.floor(Math.max(a.length, b.length) * 15 / 100);
-  if (!a.length || !b.length || Math.abs(a.length - b.length) > limit) return false;
-  const row = Array.from({ length: b.length + 1 }, (_, j) => j);
-  for (let i = 1; i <= a.length; i++) {
-    let diagonal = row[0];
-    let minimum = row[0] = i;
-    for (let j = 1; j <= b.length; j++) {
-      const above = row[j];
-      row[j] = Math.min(above + 1, row[j - 1] + 1, diagonal + Number(a[i - 1] !== b[j - 1]));
-      minimum = Math.min(minimum, row[j]);
-      diagonal = above;
-    }
-    if (minimum > limit) return false;
-  }
-  return row[b.length] <= limit;
+// Nama harus sama persis setelah normalisasi (case, spasi berlebih, dan bentuk NFKC diseragamkan).
+function namesMatch(a: string, b: string): boolean {
+  return a.length > 0 && a === b;
 }
 
 function mergeState(existing: ExistingData, uid: number): string {
@@ -554,7 +541,7 @@ function skipExistingCredentials(parsed: ParsedPackage, existing: ExistingData, 
     if (!candidates.length) continue;
     if (candidates.length !== 1) {
       const examples = candidates.slice(0, 5).map(t => `${t.NM} (USRID ${t.USRID ?? '?'})`).join('; ');
-      skip(u, `Nama ambigu: ${candidates.length} kandidat dengan kemiripan ≥85%: ${examples}${candidates.length > 5 ? '; …' : ''}. Periksa identitas secara manual.`);
+      skip(u, `Nama ambigu: ${candidates.length} kandidat dengan nama sama persis: ${examples}${candidates.length > 5 ? '; …' : ''}. Periksa identitas secara manual.`);
       continue;
     }
     const target = candidates[0];
@@ -650,7 +637,7 @@ function skipExistingCredentials(parsed: ParsedPackage, existing: ExistingData, 
     if (skipped.has(u.sourceUsrUid)) {
       u.reason = `${u.reason} User beserta seluruh credential dilewati. ${removedFp} fingerprint dilewati; ${removedCsn} kartu CSN dilewati.`;
     } else if (mergeUsers.has(u.sourceUsrUid)) {
-      u.reason = `Satu kandidat nama ≥85%; konfirmasi identitas sebelum menambahkan ${fingerprintCount} fingerprint dan ${csnCount} kartu CSN tanpa mengubah profil. ${removedFp} fingerprint dan ${removedCsn} kartu CSN dilewati.`;
+      u.reason = `Satu kandidat nama sama persis; konfirmasi identitas sebelum menambahkan ${fingerprintCount} fingerprint dan ${csnCount} kartu CSN tanpa mengubah profil. ${removedFp} fingerprint dan ${removedCsn} kartu CSN dilewati.`;
       const occupied = [...occupiedRelations].filter(r => r.sourceUsrUid === u.sourceUsrUid);
       if (occupied.length) u.reason += ` ${occupied.length} relasi dilewati karena IDX kartu ${occupied.map(r => r.idx).join(', ')} tujuan sudah terisi; kartu lama tidak ditimpa.`;
       const existingCount = removedCsn - occupied.length;
@@ -1062,18 +1049,25 @@ export class BiostarService {
     return job.preview;
   }
 
-  async confirm(jobId: string, revision: number, confirmMerge = false, confirmFingerprintConflicts = false): Promise<ImportJob> {
+  async confirm(jobId: string, revision: number, confirmMerge = false, confirmFingerprintConflicts = false, excluded: string[] = []): Promise<ImportJob> {
     const job = this.getJob(jobId);
     if (job.status !== 'READY') throw new BadRequestException('Pekerjaan tidak siap dikonfirmasi.');
     if (!job.preview || job.preview.revision !== revision) throw new BadRequestException('Revisi preview tidak cocok. Buat preview ulang.');
     if (job.preview.users.some(u => u.status === 'Diblokir')) throw new BadRequestException('Impor diblokir: selesaikan seluruh konflik preview.');
     if (!job.parsed?.users.length) throw new BadRequestException('Tidak ada user baru atau credential baru untuk diimpor; semua user dilewati.');
-    if (job.preview.users.some(u => u.status === 'Digabung') && confirmMerge !== true) throw new BadRequestException('Penggabungan credential memerlukan konfirmasi eksplisit confirmMerge: true.');
-    if (job.preview.users.some(u => u.fingerprintConflicts?.length) && confirmFingerprintConflicts !== true) {
+    const exclude = new Set(excluded);
+    const users = job.preview.users;
+    if ([...exclude].some(uid => !users.some(u => u.sourceUsrUid === uid))) throw new BadRequestException('User yang dikecualikan tidak ada di preview.');
+    // Pengecualian dari UI: user yang tidak dicentang tidak diimpor.
+    const active = users.filter(u => !exclude.has(u.sourceUsrUid));
+    if (!active.some(u => u.status !== 'Dilewati')) throw new BadRequestException('Tidak ada user yang dipilih untuk diimpor.');
+    if (active.some(u => u.status === 'Digabung') && confirmMerge !== true) throw new BadRequestException('Penggabungan credential memerlukan konfirmasi eksplisit confirmMerge: true.');
+    if (active.some(u => u.fingerprintConflicts?.length) && confirmFingerprintConflicts !== true) {
       throw new BadRequestException('Verifikasi kepemilikan setiap konflik fingerprint dan beri confirmFingerprintConflicts: true.');
     }
     if (this.lockedTargets.has(job.target)) throw new BadRequestException('Target sedang dipakai pekerjaan impor lain.');
-    job.approvedTargets = job.preview.users.map(u => ({ sourceUsrUid: u.sourceUsrUid, targetUsrId: u.targetUsrId, targetUsrUid: u.targetUsrUid,
+    job.excluded = [...exclude];
+    job.approvedTargets = users.map(u => ({ sourceUsrUid: u.sourceUsrUid, targetUsrId: u.targetUsrId, targetUsrUid: u.targetUsrUid,
       fingerprintConflicts: u.fingerprintConflicts?.map(c => ({ slot: c.slot, owners: [...c.owners] })) }));
     this.lockedTargets.add(job.target);
     job.revision = revision;
@@ -1130,6 +1124,17 @@ export class BiostarService {
       const checked = copyPackage(job.original);
       const owners = fingerprintOwners(existing);
       skipExistingCredentials(checked, existing, job.parsed, owners);
+      // User yang tidak dipilih di UI tidak diimpor; credential-nya ikut dikeluarkan.
+      const excluded = new Set(job.excluded ?? []);
+      for (const u of checked.preview.users) if (excluded.has(u.sourceUsrUid)) {
+        u.status = 'Dilewati';
+        u.reason = ['Dikecualikan oleh operator.', u.reason].filter(Boolean).join(' ');
+      }
+      checked.users = checked.users.filter(u => !excluded.has(u.sourceUsrUid));
+      checked.fingerprints = checked.fingerprints.filter(f => !excluded.has(f.sourceUsrUid));
+      checked.relations = checked.relations.filter(r => !excluded.has(r.sourceUsrUid));
+      const keptCards = new Set(checked.relations.map(r => r.sourceCrdUid));
+      checked.cards = checked.cards.filter(c => keptCards.has(c.sourceCrdUid));
       const approvals = new Map(job.approvedTargets.map(t => [t.sourceUsrUid, t]));
       // Check the approved rows, not just rows surviving today's slot/identity filters.
       const changedConflicts = new Set<string>();
@@ -1142,6 +1147,8 @@ export class BiostarService {
         if (current.length !== prior.length || current.some((owner, i) => owner !== prior[i])) changedConflicts.add(f.sourceUsrUid);
       }
       for (const u of checked.preview.users) {
+        // User yang dikecualikan tidak diimpor, jadi tidak perlu divalidasi ulang.
+        if (excluded.has(u.sourceUsrUid)) continue;
         // Recomputed name matches may disappear, become ambiguous or point at another account.
         // Never turn an approved new user into a merge (or vice versa) without a new preview.
         const approved = approvals.get(u.sourceUsrUid);
@@ -1157,6 +1164,7 @@ export class BiostarService {
       }
       // Cek konflik USRID user baru sebelum insert apa-apa (PRD §11).
       for (const u of checked.preview.users) {
+        if (excluded.has(u.sourceUsrUid)) continue;
         if (u.targetUsrUid === undefined && u.status !== 'Dilewati' && existing.usrIds.has(u.targetUsrId)) {
           u.status = 'Diblokir';
           u.reason = 'USRID tujuan sudah dipakai proses lain. Buat preview ulang.';
